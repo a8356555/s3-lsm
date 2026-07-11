@@ -23,6 +23,16 @@ class EngineConfig:
     block_size: int = 4096
     memtable_flush_threshold_bytes: int = 1 << 20  # 1 MiB
 
+    # -- Phase 2: compaction --
+    compaction_strategy: str = "tiered"  # "tiered" | "leveled"
+    tiered_fanout: int = 4
+    leveled_l0_max: int = 4
+    leveled_fanout: int = 10
+
+    # -- Phase 2: durability (WAL) --
+    durability: str = "none"  # "none" (Phase 1 behaviour) | "batched_wal"
+    wal_batch_size: int = 1  # ops per WAL object; 1 = durable-per-write
+
     def key(self, *parts: str) -> str:
         """Build a fully-qualified object key under this engine's prefix."""
         segments = [p for p in (self.prefix, *parts) if p]

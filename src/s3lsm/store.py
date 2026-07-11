@@ -91,8 +91,16 @@ class ObjectStore:
                 return None
             raise
 
+    def delete(self, key: str) -> None:
+        """Delete an object. Idempotent — deleting a missing key is a no-op.
+
+        Used by compaction GC (ADR-0003) and WAL retirement, never on the
+        correctness-critical commit path.
+        """
+        self._client.delete_object(Bucket=self._bucket, Key=key)
+
     def list_keys(self, prefix: str) -> list[str]:
-        """List keys under a prefix. Debug/test helper — NOT on the read path."""
+        """List keys under a prefix. Also used by GC/WAL to enumerate objects."""
         keys: list[str] = []
         token: str | None = None
         while True:

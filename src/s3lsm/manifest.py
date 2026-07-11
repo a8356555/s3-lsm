@@ -3,8 +3,14 @@
 The commit protocol is the heart of the engine: write an immutable, uniquely
 named manifest object, then swap a mutable ``CURRENT`` pointer to it with a
 conditional write (``If-None-Match`` to bootstrap, ``If-Match`` to advance).
-See ADR-0002 for why unique-key manifests + a mutable pointer, and
-docs/phases/phase-1-plan.md §3.5 for the loop.
+See ADR-0002 for the loop.
+
+Phase 2 adds:
+- ``SSTableMeta.level`` and ``SSTableMeta.created_seq`` (recency rank; see
+  docs/phases/phase-2-plan.md §0 — read path scans by descending created_seq),
+- ``Manifest.obsolete``: objects removed by compaction but not yet deleted
+  (delayed deletion, ADR-0003),
+- ``with_compaction`` / ``with_gc`` transforms, reusing the same CAS commit loop.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ from .config import EngineConfig
 from .errors import CommitConflict
 from .store import ObjectStore
 
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 
 
 def _now_iso() -> str:
@@ -33,6 +39,8 @@ class SSTableMeta:
     max_key: bytes
     num_entries: int
     size_bytes: int
+    level: int = 0
+    created_seq: int = 0  # recency rank; higher = newer (see phase-2-plan §0)
 
     def to_dict(self) -> dict:
         return {
@@ -41,6 +49,8 @@ class SSTableMeta:
             "max_key": self.max_key.hex(),
             "num_entries": self.num_entries,
             "size_bytes": self.size_bytes,
+            "level": self.level,
+            "created_seq": self.created_seq,
         }
 
     @staticmethod
@@ -51,7 +61,22 @@ class SSTableMeta:
             max_key=bytes.fromhex(d["max_key"]),
             num_entries=d["num_entries"],
             size_bytes=d["size_bytes"],
+            level=d.get("level", 0),
+            created_seq=d.get("created_seq", 0),
         )
+
+
+@dataclass(frozen=True)
+class ObsoleteEntry:
+    key: str
+    obsolete_at: str  # iso8601 — when the object left the live set
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "obsolete_at": self.obsolete_at}
+
+    @staticmethod
+    def from_dict(d: dict) -> ObsoleteEntry:
+        return ObsoleteEntry(key=d["key"], obsolete_at=d["obsolete_at"])
 
 
 @dataclass(frozen=True)
@@ -59,23 +84,53 @@ class Manifest:
     seq: int
     sstables: tuple[SSTableMeta, ...]
     created_at: str
+    obsolete: tuple[ObsoleteEntry, ...] = ()
 
     @staticmethod
     def empty() -> Manifest:
         return Manifest(seq=0, sstables=(), created_at=_now_iso())
 
     def with_added_sstable(self, meta: SSTableMeta) -> Manifest:
-        """Return a NEW manifest with ``meta`` appended and seq bumped.
+        """Append a flushed SSTable, stamping created_seq = the new seq (newest)."""
+        new_seq = self.seq + 1
+        stamped = replace(meta, created_seq=new_seq)
+        return replace(
+            self,
+            seq=new_seq,
+            sstables=(*self.sstables, stamped),
+            created_at=_now_iso(),
+        )
 
-        Does not mutate self (immutability rule). ``sstables`` stays ordered
-        oldest → newest; the read path scans it in reverse.
+    def with_compaction(
+        self, input_keys: set[str], outputs: list[SSTableMeta], now: str | None = None
+    ) -> Manifest:
+        """Swap input SSTables for compaction outputs; inputs go to ``obsolete``.
+
+        Outputs keep the created_seq the executor stamped (max of the inputs) so
+        they do not wrongly shadow fresher data in non-input SSTables.
         """
+        now = now or _now_iso()
+        remaining = [s for s in self.sstables if s.key not in input_keys]
+        new_obsolete = (
+            *self.obsolete,
+            *(ObsoleteEntry(k, now) for k in input_keys),
+        )
         return replace(
             self,
             seq=self.seq + 1,
-            sstables=(*self.sstables, meta),
-            created_at=_now_iso(),
+            sstables=(*remaining, *outputs),
+            obsolete=new_obsolete,
+            created_at=now,
         )
+
+    def with_gc(self, deleted_keys: set[str]) -> Manifest:
+        """Drop obsolete entries whose objects have been physically deleted."""
+        kept = tuple(o for o in self.obsolete if o.key not in deleted_keys)
+        return replace(self, seq=self.seq + 1, obsolete=kept, created_at=_now_iso())
+
+    def live_by_recency(self) -> list[SSTableMeta]:
+        """Live SSTables newest → oldest (descending created_seq)."""
+        return sorted(self.sstables, key=lambda s: (s.created_seq, s.key), reverse=True)
 
     def to_json(self) -> bytes:
         doc = {
@@ -83,6 +138,7 @@ class Manifest:
             "seq": self.seq,
             "created_at": self.created_at,
             "sstables": [s.to_dict() for s in self.sstables],
+            "obsolete": [o.to_dict() for o in self.obsolete],
         }
         return json.dumps(doc, indent=2).encode()
 
@@ -93,6 +149,7 @@ class Manifest:
             seq=doc["seq"],
             sstables=tuple(SSTableMeta.from_dict(s) for s in doc["sstables"]),
             created_at=doc["created_at"],
+            obsolete=tuple(ObsoleteEntry.from_dict(o) for o in doc.get("obsolete", [])),
         )
 
 
