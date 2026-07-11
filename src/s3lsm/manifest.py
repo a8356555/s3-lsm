@@ -13,7 +13,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .config import EngineConfig
 from .errors import CommitConflict
@@ -23,7 +23,7 @@ _FORMAT_VERSION = 1
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class SSTableMeta:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "SSTableMeta":
+    def from_dict(d: dict) -> SSTableMeta:
         return SSTableMeta(
             key=d["key"],
             min_key=bytes.fromhex(d["min_key"]),
@@ -61,10 +61,10 @@ class Manifest:
     created_at: str
 
     @staticmethod
-    def empty() -> "Manifest":
+    def empty() -> Manifest:
         return Manifest(seq=0, sstables=(), created_at=_now_iso())
 
-    def with_added_sstable(self, meta: SSTableMeta) -> "Manifest":
+    def with_added_sstable(self, meta: SSTableMeta) -> Manifest:
         """Return a NEW manifest with ``meta`` appended and seq bumped.
 
         Does not mutate self (immutability rule). ``sstables`` stays ordered
@@ -87,7 +87,7 @@ class Manifest:
         return json.dumps(doc, indent=2).encode()
 
     @staticmethod
-    def from_json(blob: bytes) -> "Manifest":
+    def from_json(blob: bytes) -> Manifest:
         doc = json.loads(blob)
         return Manifest(
             seq=doc["seq"],

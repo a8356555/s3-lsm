@@ -136,7 +136,9 @@ def probe_capability(client, bucket: str, minio_version: str) -> ProbeResult:
         fresh_ok = False
 
     # 2. existing key with If-None-Match: * must 412
-    existing_412 = is_412(lambda: client.put_object(Bucket=bucket, Key=key, Body=b"v2", IfNoneMatch="*"))
+    existing_412 = is_412(
+        lambda: client.put_object(Bucket=bucket, Key=key, Body=b"v2", IfNoneMatch="*")
+    )
 
     etag = client.head_object(Bucket=bucket, Key=key)["ETag"]
 
@@ -148,7 +150,9 @@ def probe_capability(client, bucket: str, minio_version: str) -> ProbeResult:
         match_ok = False
 
     # 4. If-Match stale etag must 412
-    stale_412 = is_412(lambda: client.put_object(Bucket=bucket, Key=key, Body=b"v4", IfMatch='"deadbeef"'))
+    stale_412 = is_412(
+        lambda: client.put_object(Bucket=bucket, Key=key, Body=b"v4", IfMatch='"deadbeef"')
+    )
 
     # 5. the rejected writes must not have mutated the object
     final = client.get_object(Bucket=bucket, Key=key)["Body"].read()
@@ -231,7 +235,9 @@ def _cas_commit_once(client, bucket: str, ptr_key: str, expected_etag: str, new_
     return client.put_object(Bucket=bucket, Key=ptr_key, Body=new_body, IfMatch=expected_etag)
 
 
-def race_round(clients, bucket: str, ptr_key: str, initial_etag: str, round_idx: int) -> RoundResult:
+def race_round(
+    clients, bucket: str, ptr_key: str, initial_etag: str, round_idx: int
+) -> RoundResult:
     """Safety invariant test. Every writer captures the SAME initial etag, then
     all fire a single CAS PUT simultaneously (released by a barrier) with
     If-Match=<that same etag>. Exactly one must win; the rest must observe 412.
@@ -393,17 +399,21 @@ def main():
     latency = profile_latency(client, bucket, args.iters, args.obj_bytes)
     for op in ("put", "get", "cas_success", "cas_conflict"):
         s = latency[op]
-        print(f"  {op:13s} p50={s['p50']:.3f} p99={s['p99']:.3f} p999={s['p999']:.3f} max={s['max']:.3f} (ms)")
+        print(
+            f"  {op:13s} p50={s['p50']:.3f} p99={s['p99']:.3f} "
+            f"p999={s['p999']:.3f} max={s['max']:.3f} (ms)"
+        )
 
     print(f"\n== C. concurrency race (writers={args.writers}, rounds={args.rounds}) ==")
     conc = run_concurrency(bucket, args.writers, args.rounds)
     sa = conc["single_attempt"]
     wr = conc["with_retry"]
-    print(f"  single-attempt: exactly_one_winner_every_round={sa['exactly_one_winner_every_round']}")
-    print(f"                  commit p50={sa['commit_latency_ms']['p50']} p99={sa['commit_latency_ms']['p99']} ms")
+    sa_lat, wr_lat = sa["commit_latency_ms"], wr["commit_latency_ms"]
+    print(f"  single-attempt: exactly_one_winner={sa['exactly_one_winner_every_round']}")
+    print(f"                  commit p50={sa_lat['p50']} p99={sa_lat['p99']} ms")
     print(f"  with-retry:     seq_conserved={wr['all_writers_commit_and_seq_conserved']}")
-    print(f"                  attempt_amplification_mean={wr['attempt_amplification_mean']} (x writers)")
-    print(f"                  commit p50={wr['commit_latency_ms']['p50']} p99={wr['commit_latency_ms']['p99']} ms")
+    print(f"                  attempt_amplification_mean={wr['attempt_amplification_mean']}x")
+    print(f"                  commit p50={wr_lat['p50']} p99={wr_lat['p99']} ms")
 
     out = {
         "meta": {

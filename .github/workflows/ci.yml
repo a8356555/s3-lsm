@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package + dev deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: Start MinIO (pinned image from docker-compose)
+        # --wait blocks until the healthcheck passes; conditional-write support
+        # on this exact image is a Phase 0 finding, so we must run the real thing.
+        run: docker compose up -d --wait
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Test (pytest against MinIO)
+        run: pytest -q
+
+      - name: Dump MinIO logs on failure
+        if: failure()
+        run: docker compose logs minio

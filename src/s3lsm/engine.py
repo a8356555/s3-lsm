@@ -37,7 +37,7 @@ class Engine:
         self.on_after_sstable_put: Callable[[], None] = lambda: None
 
     @classmethod
-    def open(cls, config: EngineConfig) -> "Engine":
+    def open(cls, config: EngineConfig) -> Engine:
         engine = cls(config)
         engine._store.ensure_bucket()
         return engine
