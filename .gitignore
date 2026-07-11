@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local MinIO data (docker volume is external, but ignore any stray local dirs)
+minio-data/
+
+# OS
+.DS_Store
+
+# Spike / benchmark raw outputs are committed deliberately under docs/,
+# but scratch CSV/JSON produced ad-hoc live here and are ignored.
+scratch/
