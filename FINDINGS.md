@@ -55,7 +55,14 @@ GET ≈ half of PUT at every percentile.
 
 ## Finding 3 — Cost of the single-writer commit point (contention)
 
-**Raw data** (8 writers, 30 rounds, single CURRENT pointer):
+**Scope of these numbers (honesty note):** the amplification/latency figures
+below are measured on the **spike's** standalone CAS loop
+(`spikes/conditional_write_spike.py`), *not* the product `ManifestStore.commit`
+path. The product path is **correctness-tested at 4 writers** (no lost update +
+a real CAS retry, `test_concurrent_commit.py`), **not benchmarked**. Do not cite
+these as product commit-throughput numbers.
+
+**Raw data** (8 writers, 30 rounds, single CURRENT pointer, spike loop):
 - Safety invariant: single-attempt against a shared etag → **exactly one winner
   every round** (30/30).
 - Realistic (retry-to-success): all writers commit, `seq` conserved (30/30);

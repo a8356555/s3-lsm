@@ -44,10 +44,6 @@ class ObjectStore:
                 raise
 
     # -- writes -------------------------------------------------------------
-    def put(self, key: str, body: bytes) -> str:
-        resp = self._client.put_object(Bucket=self._bucket, Key=key, Body=body)
-        return resp["ETag"]
-
     def put_if_absent(self, key: str, body: bytes) -> str:
         """PUT only if the key does not exist (``If-None-Match: *``).
 
@@ -93,15 +89,6 @@ class ObjectStore:
         except ClientError as e:
             if self._status(e) == _NOT_FOUND:
                 return None
-            raise
-
-    def exists(self, key: str) -> bool:
-        try:
-            self._client.head_object(Bucket=self._bucket, Key=key)
-            return True
-        except ClientError as e:
-            if self._status(e) == _NOT_FOUND:
-                return False
             raise
 
     def list_keys(self, prefix: str) -> list[str]:

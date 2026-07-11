@@ -32,6 +32,8 @@ class Engine:
         self._memtable = MemTable()
         # Read cache for SSTable blobs (immutable objects → safe to cache).
         self._reader_cache: dict[str, SSTableReader] = {}
+        # SSTable readers consulted by the last get() (see get() for details).
+        self.last_sstables_read = 0
         # Crash-injection seam. Default no-op; ONLY tests replace it. Called
         # after the SSTable object is durably PUT but before the manifest commit.
         self.on_after_sstable_put: Callable[[], None] = lambda: None
@@ -79,6 +81,12 @@ class Engine:
     # -- read path ----------------------------------------------------------
     def get(self, key: str | bytes) -> bytes | None:
         k = _as_bytes(key)
+        # SSTable readers actually consulted by the last get() — 0 means every
+        # candidate was pruned by the manifest-level zone map. Mirrors
+        # SSTableReader.last_blocks_scanned; the engine test asserts on it so the
+        # manifest prune cannot be silently removed (mutation-tested).
+        self.last_sstables_read = 0
+
         hit = self._memtable.get(k)
         if hit is not None:
             return hit
@@ -92,6 +100,7 @@ class Engine:
             if k < meta.min_key or k > meta.max_key:
                 continue  # manifest-level zone-map prune (skip whole SSTable)
             reader = self._reader_for(meta.key)
+            self.last_sstables_read += 1
             value = reader.get(k)
             if value is not None:
                 return value

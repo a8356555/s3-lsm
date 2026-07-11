@@ -52,7 +52,17 @@ def test_manifest_zone_map_skips_unrelated_sstable(config):
     e.flush()  # SSTable #1 covers only "aaa"
     e.put("zzz", "2")
     e.flush()  # SSTable #2 covers only "zzz"
-    # both readable; the point is get() must not error crossing disjoint tables
+
+    # correctness: both readable, miss returns None across disjoint tables
     assert e.get("aaa") == b"1"
+    # ⚠ anti-fraud: with 2 disjoint SSTables, a hit on "aaa" must consult exactly
+    # ONE reader — the "zzz" SSTable is pruned by the manifest zone map. If the
+    # prune is removed, both readers get consulted and this becomes 2 (red).
+    assert e.last_sstables_read == 1
+
     assert e.get("zzz") == b"2"
+    assert e.last_sstables_read == 1
+
+    # a key inside neither SSTable's range must prune BOTH → zero readers loaded
     assert e.get("mmm") is None
+    assert e.last_sstables_read == 0
