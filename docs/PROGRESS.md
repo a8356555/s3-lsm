@@ -18,11 +18,18 @@ Authoritative scope: SPEC.md.
 - [x] SPEC.md, 4 ADRs (proposals, decisions `TODO(Alan)`), FINDINGS.md skeleton
   (interpretations `TODO(Alan)`), README first-screen, roadmap, CI, ruff.
 
+## Ratified by Alan (2026-07-11)
+
+- [x] Spike go/no-go = **GO** (conditional on a real-S3 re-verification in Phase 2)
+- [x] ADR-0001 = **Accepted** (row-block; columnar moved to README Non-goals)
+- [x] ADR-0002 = **Accepted** (unique-key manifest + CURRENT pointer / If-Match)
+
 ## Awaiting Alan (human-only, per portfolio iron rule)
 
-- [ ] Final go/no-go line in docs/spike-conditional-writes.md
-- [ ] Decision lines in ADR-0001 and ADR-0002 (0003/0004 are Phase 2)
+- [ ] Rewrite the ADR-0001 / ADR-0002 Decision paragraphs in his own words
+  (`TODO(Alan)` markers left in place) before publishing
 - [ ] FINDINGS interpretation + production-system hooks (all `TODO(Alan)`)
+- [ ] ADR-0003 / ADR-0004 decisions (Phase 2)
 - [ ] Phase 1 defence-question self-test (overview §面試防守清單)
 
 ## Next (not started)

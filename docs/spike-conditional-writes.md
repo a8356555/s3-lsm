@@ -119,7 +119,12 @@ Open risks to carry into Phase 1 (do not block GO, but track):
   contention is unmeasured and may motivate a batched/serialized commit design
   (this feeds the WAL/durability ADR in Phase 2).
 
-`TODO(Alan): 最終 go/no-go 決策與一句話理由 —`
+**Decision: GO — ratified by Alan 2026-07-11.**
+
+Condition (binding on Phase 2): before any Phase 2 conclusion is finalised, the
+CAS parity and latency distribution MUST be re-verified on real S3 under the $10
+budget. All loopback numbers in this repo are cited strictly as a lower bound
+until that run exists.
 
 ## Reproduce
 

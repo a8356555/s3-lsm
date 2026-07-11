@@ -1,6 +1,6 @@
 # ADR-0001: SSTable on-object layout — row-block vs columnar
 
-> Status: **PROPOSAL** (Phase 1 default implemented; final call is Alan's)
+> Status: **Accepted** (row-block; ratified by Alan 2026-07-11)
 > Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ①"
 
 ## Context
@@ -29,19 +29,24 @@ LSMTree (write path) is row-oriented; ColumnStore (read path) is columnar.
 
 ## Leaning
 
-Row-block for Phase 1 (chosen default). It is the smallest thing that exercises
-the object-storage physics the repo is actually about (commit protocol, request
-cost, immutability) without spending the Phase-1 budget on a columnar encoder.
-Columnar is the natural Phase 2/3 experiment once range-scan + a real read
-workload exist to measure against.
+Row-block. It is the smallest thing that exercises the object-storage physics the
+repo is actually about (commit protocol, request cost, immutability) without
+spending budget on a columnar encoder.
 
 ## Reversal conditions (revisit if any hold)
 
+- The repo's thesis changes from object-storage physics to scan performance.
 - A target workload does range scans / column projection, not point gets.
 - FINDINGS shows per-`get` byte-transfer dominated by reading unwanted value
   bytes (row format's structural cost).
-- We want an apples-to-apples read-amplification comparison vs ColumnStore v1.
 
 ## Decision
 
-`TODO(Alan): review — accept row-block for Phase 1 / defer columnar to Phase N / other. One-line rationale:`
+**Accepted: row-block layout.** Columnar is **not deferred to a later phase — it
+is moved to the README Non-goals.** Rationale: this repo's thesis is
+object-storage *physics* (commit protocol, request cost, immutable compaction),
+not scan performance; the OLAP read-path story is carried by ColumnStore v1.
+Declaring columnar a non-goal is itself a scope-discipline demonstration, which
+is a portfolio deliverable in its own right.
+
+`TODO(Alan): 發布前用自己的話改寫本段`

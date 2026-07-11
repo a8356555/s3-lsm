@@ -69,6 +69,11 @@ This is **not** a production database. Explicitly out of scope:
 
 - Not in Phase 1: delete/tombstone, compaction, WAL, read cache, range scan
   (see [roadmap](docs/roadmap.md) for which phase adds each).
+- **Columnar SSTable layout.** This repo's thesis is object-storage *physics*
+  (commit protocol, request cost, immutable compaction), not scan performance;
+  the OLAP read-path story is carried by
+  [ColumnStore v1](https://github.com/a8356555/ColumnStore). SSTables are
+  row-block, by decision ([ADR-0001](docs/decisions/0001-sstable-layout.md)).
 - Never: distributed compaction, cross-key transactions, Iceberg wire
   compatibility, secondary indexes.
 - No performance claim is made without a number and a reproduction command. The

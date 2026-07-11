@@ -1,7 +1,7 @@
 # ADR-0002: Manifest commit protocol — pointer + If-Match vs monotonic If-None-Match
 
-> Status: **PROPOSAL** (Phase 1 default implemented; final call is Alan's)
-> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ②", Phase 0 spike
+> Status: **Accepted** (unique-key immutable manifest + mutable CURRENT pointer; ratified by Alan 2026-07-11)
+> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ②", Phase 0 spike, ADR-0004
 
 ## Context
 
@@ -42,8 +42,30 @@ orphans) are exactly the trade-offs the repo wants to measure, not hidden ones.
 
 - Pointer double-read latency dominates read cost AND caching proves insufficient.
 - Orphan accumulation / cleanup (ADR-0003) turns out more expensive than a LIST.
-- We want to demonstrate the pointer-free variant as a FINDINGS contrast.
+- **High writer concurrency makes the single CURRENT pointer a hot spot.** Note
+  the fix here is NOT to switch commit protocols — the monotonic-`If-None-Match`
+  variant has the *same* single-point-of-serialization. The measured cost is the
+  Phase 0 **2.6× CAS-attempt amplification at 8 writers**
+  (docs/spike-conditional-writes.md §C2); the answer is to converge to a **single
+  committer / batched commit** in front of the pointer, which is exactly the
+  design space of **ADR-0004 (WAL/durability)**. Reversal of *this* ADR is only
+  warranted if a pointer-free scheme is shown to remove that serialization, which
+  the spike suggests it does not.
 
 ## Decision
 
-`TODO(Alan): review — accept pointer+If-Match for Phase 1 / switch / hybrid. One-line rationale:`
+**Accepted: unique-key immutable manifest object + mutable `CURRENT` pointer,
+swapped with `If-Match` (`If-None-Match:*` to bootstrap).** Rationale:
+
+- **(a) Deterministic read path.** Read is a fixed two hops (pointer → manifest);
+  the monotonic-seq alternative needs a LIST / forward-probe to find "current".
+- **(b) Immutable manifests.** Being content-addressable-ish and never mutated,
+  they are safely cacheable and give natural history / time-travel for free.
+- **(c) Convergent production pattern.** The same shape appears in Iceberg's
+  catalog pointer swap and SlateDB's manifest CAS — this is the industry answer,
+  not a bespoke one.
+- **(d) Measured retry cost is controllable.** The Phase 0 spike shows a rejected
+  CAS (412) is *cheaper* than a successful one, so pointer-CAS retry under
+  contention has a bounded, measured cost rather than an unknown one.
+
+`TODO(Alan): 發布前用自己的話改寫本段`
