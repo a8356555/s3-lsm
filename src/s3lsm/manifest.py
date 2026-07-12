@@ -85,13 +85,24 @@ class Manifest:
     sstables: tuple[SSTableMeta, ...]
     created_at: str
     obsolete: tuple[ObsoleteEntry, ...] = ()
+    # Highest WAL sequence whose data is now durable in a committed SSTable. WAL
+    # objects with seq <= this are superseded and MUST NOT be replayed (that is
+    # the only thing standing between a stray/old WAL object and a resurrection —
+    # see wal.replay and ADR-0004). -1 == nothing flushed yet.
+    flushed_wal_seq: int = -1
 
     @staticmethod
     def empty() -> Manifest:
         return Manifest(seq=0, sstables=(), created_at=_now_iso())
 
-    def with_added_sstable(self, meta: SSTableMeta) -> Manifest:
-        """Append a flushed SSTable, stamping created_seq = the new seq (newest)."""
+    def with_added_sstable(
+        self, meta: SSTableMeta, flushed_wal_seq: int | None = None
+    ) -> Manifest:
+        """Append a flushed SSTable, stamping created_seq = the new seq (newest).
+
+        ``flushed_wal_seq`` records the WAL high-water made durable by this flush;
+        when None the previous value is preserved.
+        """
         new_seq = self.seq + 1
         stamped = replace(meta, created_seq=new_seq)
         return replace(
@@ -99,6 +110,9 @@ class Manifest:
             seq=new_seq,
             sstables=(*self.sstables, stamped),
             created_at=_now_iso(),
+            flushed_wal_seq=(
+                self.flushed_wal_seq if flushed_wal_seq is None else flushed_wal_seq
+            ),
         )
 
     def with_compaction(
@@ -139,6 +153,7 @@ class Manifest:
             "created_at": self.created_at,
             "sstables": [s.to_dict() for s in self.sstables],
             "obsolete": [o.to_dict() for o in self.obsolete],
+            "flushed_wal_seq": self.flushed_wal_seq,
         }
         return json.dumps(doc, indent=2).encode()
 
@@ -150,6 +165,7 @@ class Manifest:
             sstables=tuple(SSTableMeta.from_dict(s) for s in doc["sstables"]),
             created_at=doc["created_at"],
             obsolete=tuple(ObsoleteEntry.from_dict(o) for o in doc.get("obsolete", [])),
+            flushed_wal_seq=doc.get("flushed_wal_seq", -1),
         )
 
 

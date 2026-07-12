@@ -122,6 +122,13 @@ Batched WAL recovers the exact batch Phase 1 loses at the commit seam
 `TODO(Alan)`: the `$/1M writes vs batch size vs durability window` curve — the
 Turbopuffer/WarpStream/AutoMQ trade-off made concrete (SPEC.md Phase 3 #3, ADR-0004).
 
+Data point (verifier hardening): the WAL resurrection risk was reachable only by
+manually planting a stale WAL object; the fix replaced an *implicit* ordering
+contract with an *explicit* `flushed_wal_seq` guard (mutation-tested).
+`TODO(Alan)`: the interview-grade version of "implicit-contract-becomes-explicit-
+invariant" — which real object-storage WAL designs carry this same guard, and
+where an implicit contract would have bitten in production.
+
 ### Finding 8 — delayed deletion cost
 Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003).
 `TODO(Alan)`: transient storage overhead of the grace window vs GC frequency.

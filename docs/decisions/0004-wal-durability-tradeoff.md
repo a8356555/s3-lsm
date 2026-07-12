@@ -19,6 +19,17 @@ Option A (batched WAL object) is now implemented, **opt-in** via
 - This does not yet implement Options B (defer-ack) or C (local buffer); the
   Phase 3 cost/latency curve is what should choose the final point.
 
+**Resurrection guard (verifier hardening 2026-07-12):** replay could, in
+principle, resurrect superseded data if a stale WAL object (one already made
+durable in a committed SSTable) survived and were replayed. This is unreachable
+in normal operation (retire deletes such objects) but previously relied on an
+*implicit* contract (zero-padded seq + lexicographic list + in-order retire). It
+is now made explicit: the manifest persists `flushed_wal_seq` (the WAL high-water
+made durable by each flush), the WAL writer's sequence is strictly monotonic
+across restarts (seeded above `flushed_wal_seq`), and `replay` **skips and warns
+on** any WAL object with `seq <= flushed_wal_seq`. Mutation-tested: disabling the
+skip resurrects a planted stale value (`test_wal.py`).
+
 ## Context
 
 On local disk, an LSM writes each mutation to a WAL before acking, for

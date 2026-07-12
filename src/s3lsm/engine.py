@@ -7,6 +7,7 @@ Read path:   MemTable → live SSTables by descending created_seq, first source 
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -26,6 +27,12 @@ from .sstable import SSTableReader, encode_sstable
 from .store import ObjectStore
 
 _ISO = "%Y-%m-%dT%H:%M:%SZ"
+_log = logging.getLogger("s3lsm.engine")
+
+# Conservative default GC grace: an object obsoleted by compaction is not deleted
+# until it has been unreferenced for at least this long, bounding how stale a
+# concurrent reader's manifest may be. See ADR-0003. Overridable per call.
+DEFAULT_GC_GRACE_SECONDS = 3600  # 1 hour
 
 
 def _as_bytes(x: str | bytes) -> bytes:
@@ -65,14 +72,18 @@ class Engine:
         engine = cls(config)
         engine._store.ensure_bucket()
         if config.durability == "batched_wal":
-            # Replay any live WAL objects (crash recovery) BEFORE constructing the
-            # writer, so replayed data isn't mistaken for a fresh batch.
-            for op, key, value in wal.replay(engine._store, config):
+            # Replay live WAL objects (crash recovery). The committed
+            # flushed_wal_seq guards against replaying an already-superseded WAL
+            # object (resurrection guard, ADR-0004). Replay BEFORE constructing
+            # the writer so replayed data isn't mistaken for a fresh batch.
+            current = engine._manifests.load_current()
+            floor = current[0].flushed_wal_seq if current is not None else -1
+            for op, key, value in wal.replay(engine._store, config, floor):
                 if op == "put":
                     engine._memtable.put(key, value)  # type: ignore[arg-type]
                 elif op == "del":
                     engine._memtable.delete(key)
-            engine._wal = wal.WalWriter(engine._store, config)
+            engine._wal = wal.WalWriter(engine._store, config, floor_seq=floor)
         return engine
 
     # -- write path ---------------------------------------------------------
@@ -118,7 +129,12 @@ class Engine:
             size_bytes=len(blob),
             level=0,  # created_seq stamped by with_added_sstable
         )
-        self._manifests.commit(lambda base: base.with_added_sstable(meta))
+        # Record the WAL high-water made durable by this flush so a later replay
+        # rejects any surviving WAL object at or below it (resurrection guard).
+        wal_hw = self._wal.last_written_seq if self._wal is not None else None
+        self._manifests.commit(
+            lambda base: base.with_added_sstable(meta, flushed_wal_seq=wal_hw)
+        )
 
         # Data is now durable in a committed SSTable → retire the WAL. Safe to
         # delete immediately: nothing reads the WAL except open() (ADR-0004).
@@ -219,10 +235,22 @@ class Engine:
         return stats
 
     def collect_garbage(
-        self, grace_seconds: float = 0, now: datetime | None = None
+        self, grace_seconds: float = DEFAULT_GC_GRACE_SECONDS, now: datetime | None = None
     ) -> list[str]:
         """Delete obsolete objects older than the grace window, then commit the
-        pruned obsolete list. Clock injectable for deterministic tests (ADR-0003)."""
+        pruned obsolete list. Clock injectable for deterministic tests (ADR-0003).
+
+        The default grace is non-zero on purpose: with ``grace_seconds=0`` an
+        object is deleted the instant it is unreferenced, so a concurrent reader
+        still holding the pre-compaction manifest gets a NotFound. That is a
+        legitimate mode (single-writer, or reader lifetime ~ 0) but a footgun as a
+        default, so it is warned about explicitly."""
+        if grace_seconds == 0:
+            _log.warning(
+                "collect_garbage(grace_seconds=0): deleting obsolete objects "
+                "immediately — no protection for concurrent readers holding an "
+                "older manifest"
+            )
         current = self._manifests.load_current()
         if current is None:
             return []

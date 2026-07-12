@@ -16,6 +16,13 @@ Option A (delayed GC by grace window) is what the code now does:
   value can survive elsewhere. Partial compactions preserve tombstones. This is
   the strictly-safe rule (never wrong, occasionally keeps a tombstone longer);
   optimising it is future work.
+- **Grace default (verifier hardening 2026-07-12):** `collect_garbage`'s default
+  grace is **non-zero** (`DEFAULT_GC_GRACE_SECONDS = 3600`), a conservative upper
+  bound on how stale a concurrent reader's manifest may be. `grace_seconds=0`
+  (delete immediately) remains available but emits an explicit warning, because a
+  zero default is a footgun: a second engine holding a pre-compaction manifest
+  would get `NotFound` the instant the writer GCs. Single-writer use is unaffected.
+  `TODO(Alan): confirm 1h is the right default for the target deployment.`
 
 ## Context
 
