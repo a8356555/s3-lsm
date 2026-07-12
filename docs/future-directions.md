@@ -45,6 +45,13 @@ ML 決定哪些 data 該留熱層（NVMe/RAM）vs 下沉 S3。接進未來的分
 - impress：接研究的「Parquet 繼任者 / ML 資料格式」+ 你的主線
 - 警告：scope 較大，別在 s3-lsm 沒收完前開
 
+### B4. 向量庫的 LSM 課題：tombstone / GC / rebuild≈compaction ★★★★☆
+ANN 索引（HNSW）的刪除跟 LSM 一樣難（刪節點破圖）→ 實務全是標記刪除＋定期重建 = tombstone + compaction 同構。s3-lsm 的 Phase 2 知識直接遷移。
+- impress：量兩個沒人量的生產問題——(1) **GDPR 刪除請求後「標刪但仍可檢索到」的窗口有多長**（合規視角，殺手級）；(2) 增量插入 vs 全量重建的品質衰減/成本曲線（= tiered vs leveled 的 write amplification 分析同構）
+- spike：拿一個開源 ANN 庫（hnswlib/Qdrant）注入刪除 workload，量檢索殘留窗口與重建成本
+- kill：若主流庫已內建可驗證的硬刪除且窗口趨近零 → 記錄結論即止
+- 相鄰：比 B3 薄很多，可當 B3 的先導 spike；也回饋 kb-benchmark 的 vector 臂
+
 ## Tier C — 需硬體或更前沿（記錄，暫不開）
 
 ### C1. 輕量編碼欄式格式 ★★★★☆
@@ -72,3 +79,9 @@ buffer pool 放遠端記憶體，量 RDMA 延遲影響。需 RDMA 網路，可�
 - **最稀有**：B1（Learned Index）——你的指紋，獨立 spike repo
 - **一石二鳥**：B3（Vector-native）——同時餵主線，但等 s3-lsm 收完
 - 一次只開一個，每個都設 kill criteria
+
+## 狀態（2026-07-12）
+
+- s3-lsm Phase 2 已收（cdb9122 pushed）→ **B1 Learned Index spike 前置已滿足、解鎖待排**（Alan 已拍板 Phase 2 後開）
+- B4 新增（向量庫 tombstone/GC）：kb-benchmark 支線的 storage 側切入點，可當 B3 先導
+- 全表仍維持「一次只開一個」紀律，A1 依賴 Phase 3 真 S3 量測（Alan 手動）
