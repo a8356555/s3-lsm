@@ -1,7 +1,23 @@
 # ADR-0004: WAL / durability trade-off on object storage
 
-> Status: **PROPOSAL / Phase 2** (Phase 1 ships with NO WAL by design)
-> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ④" and Phase 2 (the repo's headline trade-off)
+> Status: **PROPOSAL — Option A (batched WAL) implemented opt-in in Phase 2; awaiting Alan's decision**
+> Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ④", ADR-0002, Phase 2 (the repo's headline trade-off)
+
+## Implemented in Phase 2 (provisional default; Alan ratifies below)
+
+Option A (batched WAL object) is now implemented, **opt-in** via
+`EngineConfig.durability="batched_wal"` (default `"none"` preserves Phase 1):
+- `put`/`delete` append to a batch; a full batch (`wal_batch_size` ops) is
+  written as one immutable WAL object. Durability granularity = the batch.
+- `Engine.open` replays live WAL objects into the MemTable (crash recovery).
+- WAL is retired (deleted) after the SSTable commit — safe because only `open`
+  reads it; no live reader holds it (contrast ADR-0003's delayed SSTable deletion).
+- **Demonstrated win:** `test_crash_recovery_wal.py` SIGKILLs at the exact seam
+  where Phase 1 loses the batch (SSTable written, manifest not committed) and
+  shows the batch is **recovered** from the WAL. The durability window is exactly
+  `wal_batch_size` ops — the knob Phase 3 will price against latency.
+- This does not yet implement Options B (defer-ack) or C (local buffer); the
+  Phase 3 cost/latency curve is what should choose the final point.
 
 ## Context
 

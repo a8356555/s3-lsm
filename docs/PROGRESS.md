@@ -1,6 +1,6 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-07-11
+> Updated: 2026-07-12
 
 ## Goal
 
@@ -17,6 +17,11 @@ Authoritative scope: SPEC.md.
   concurrent-commit). 93% coverage on src/s3lsm.
 - [x] SPEC.md, 4 ADRs (proposals, decisions `TODO(Alan)`), FINDINGS.md skeleton
   (interpretations `TODO(Alan)`), README first-screen, roadmap, CI, ruff.
+- [x] **Phase 2** — tombstone/delete; compaction (tiered + switchable leveled) +
+  delayed-deletion GC (ADR-0003); per-SSTable bloom + zone-map + range scan;
+  opt-in batched WAL (ADR-0004) recovering the batch Phase 1 loses. **62 tests
+  green**; every new mechanism has an observable counter + a passing mutation
+  self-check (bloom / compaction-read / scan-prune / WAL-replay all caught).
 
 ## Ratified by Alan (2026-07-11)
 
@@ -28,16 +33,17 @@ Authoritative scope: SPEC.md.
 
 - [ ] Rewrite the ADR-0001 / ADR-0002 Decision paragraphs in his own words
   (`TODO(Alan)` markers left in place) before publishing
-- [ ] FINDINGS interpretation + production-system hooks (all `TODO(Alan)`)
-- [ ] ADR-0003 / ADR-0004 decisions (Phase 2)
-- [ ] Phase 1 defence-question self-test (overview §面試防守清單)
+- [ ] Ratify ADR-0003 (delayed-deletion GC) / ADR-0004 (batched WAL) decisions —
+  defaults implemented in Phase 2, decision paragraphs left `TODO(Alan)`
+- [ ] FINDINGS interpretation + production-system hooks (all `TODO(Alan)`,
+  incl. Phase 2 findings 5–8 whose numbers come in Phase 3)
+- [ ] Phase 1 + Phase 2 defence-question self-test (overview §面試防守清單)
 
 ## Next (not started)
 
-- [ ] **Phase 2** — tombstone/delete, compaction (tiered→leveled), bloom +
-  range scan, WAL/durability ADR resolution. → docs/roadmap.md
 - [ ] **Phase 3** — real-S3 measurement ($10 cap), hero chart
-  (`$/1M writes vs flush batch size`), v1-vs-v2 contrast, writeup.
+  (`$/1M writes vs flush batch size`), tiered-vs-leveled amplification,
+  v1-vs-v2 contrast, writeup. → docs/roadmap.md
 
 ## Environment notes
 

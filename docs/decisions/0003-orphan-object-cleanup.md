@@ -1,7 +1,21 @@
 # ADR-0003: Cleanup of orphaned objects (lost commits & future compaction)
 
-> Status: **PROPOSAL / Phase 2** (surfaced now because Phase 1 already creates orphans)
-> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ③", Phase 2 compaction
+> Status: **PROPOSAL — default implemented in Phase 2; awaiting Alan's decision**
+> Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ③", Phase 2 compaction
+
+## Implemented in Phase 2 (the conservative default; Alan ratifies below)
+
+Option A (delayed GC by grace window) is what the code now does:
+- Compaction moves input SSTable keys to `Manifest.obsolete` with an
+  `obsolete_at` timestamp; the objects are **not** deleted on the commit path.
+- `Engine.collect_garbage(grace_seconds, now=…)` deletes obsolete objects older
+  than the grace window and commits the pruned obsolete list. The clock is
+  injectable so the delay is deterministically testable (`test_gc.py`).
+- **Tombstone GC rule:** a tombstone is dropped during compaction only on a
+  **full** compaction (inputs == all live SSTables), where no older shadowed
+  value can survive elsewhere. Partial compactions preserve tombstones. This is
+  the strictly-safe rule (never wrong, occasionally keeps a tombstone longer);
+  optimising it is future work.
 
 ## Context
 

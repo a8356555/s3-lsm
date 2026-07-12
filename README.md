@@ -1,7 +1,7 @@
 # s3-lsm — an object-storage-native LSM storage engine
 
 [![CI](https://img.shields.io/badge/CI-pytest%20%2B%20ruff-informational)](.github/workflows/ci.yml)
-[![phase](https://img.shields.io/badge/status-Phase%200%2B1%20done-brightgreen)](docs/phases/phase-1-plan.md)
+[![phase](https://img.shields.io/badge/status-Phase%200--2%20done-brightgreen)](docs/phases/phase-2-plan.md)
 
 > **Proposition.** My 2025 [LSMTree](https://github.com/a8356555/LSMTree) assumed
 > a local disk. Hardware research says that assumption expired (NVMe latency
@@ -58,17 +58,23 @@ put(k,v) → MemTable ──flush──▶ SSTable object (row blocks + per-bloc
 get(k) ◀── MemTable, then live SSTables newest→oldest via CURRENT
 ```
 
+**Phase 2 adds** (mechanism-tested, not yet benchmarked — numbers are Phase 3):
+delete/tombstones · compaction (tiered + switchable leveled) · per-SSTable bloom
+filter + range scan · delayed-deletion GC ([ADR-0003](docs/decisions/0003-orphan-object-cleanup.md))
+· opt-in batched WAL that recovers the batch Phase 1 loses on a mid-flush crash
+([ADR-0004](docs/decisions/0004-wal-durability-tradeoff.md)).
+
 - Commit protocol: [ADR-0002](docs/decisions/0002-manifest-commit-protocol.md)
 - SSTable layout: [ADR-0001](docs/decisions/0001-sstable-layout.md)
-- Interface contracts + test plan: [docs/phases/phase-1-plan.md](docs/phases/phase-1-plan.md)
+- Interface contracts + test plans: [phase-1](docs/phases/phase-1-plan.md) · [phase-2](docs/phases/phase-2-plan.md)
 - Feasibility spike: [docs/spike-conditional-writes.md](docs/spike-conditional-writes.md)
 
 ## Non-goals
 
 This is **not** a production database. Explicitly out of scope:
 
-- Not in Phase 1: delete/tombstone, compaction, WAL, read cache, range scan
-  (see [roadmap](docs/roadmap.md) for which phase adds each).
+- Not yet built (Phase 3): real-S3 measurement + the hero cost curve
+  (see [roadmap](docs/roadmap.md)).
 - **Columnar SSTable layout.** This repo's thesis is object-storage *physics*
   (commit protocol, request cost, immutable compaction), not scan performance;
   the OLAP read-path story is carried by

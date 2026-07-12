@@ -95,11 +95,40 @@ after-sstable-put seam):
 
 ---
 
+## Phase 2 — mechanisms now in place (numbers are Phase 3)
+
+Phase 2 built the read/write-path machinery; it is **correctness- and
+mechanism-tested** (observable counters + mutation self-checks) but **not yet
+benchmarked**. Each item below is a Phase 3 measurement slot — raw numbers and
+the production-system hook are `TODO(Alan)`; do not cite any figure until the
+Phase 3 (and real-S3) runs exist.
+
+### Finding 5 — bloom + zone-map read pruning
+Mechanism confirmed: an in-range **absent** key is answered without reading any
+block (`last_bloom_skipped`, `last_blocks_scanned==0`); a narrow scan opens only
+overlapping SSTables (`last_scan_sstables_opened`).
+`TODO(Alan)`: measure I/O (GET count / bytes) saved vs a no-bloom baseline; hook
+to how object-storage engines trade a bloom read for avoided block GETs.
+
+### Finding 6 — tiered vs leveled compaction amplification
+Both strategies implemented and switchable. `CompactionStats(inputs_read,
+entries_in, entries_out, tombstones_dropped)` is emitted per job.
+`TODO(Alan)`: the write/read-amplification curve, tiered vs leveled, **on object
+storage vs local LSMTree v1** — which v1 conclusions flip and why (SPEC.md Phase 3 #4).
+
+### Finding 7 — WAL durability window vs commit cost
+Batched WAL recovers the exact batch Phase 1 loses at the commit seam
+(`test_crash_recovery_wal.py`). Durability window = `wal_batch_size` ops.
+`TODO(Alan)`: the `$/1M writes vs batch size vs durability window` curve — the
+Turbopuffer/WarpStream/AutoMQ trade-off made concrete (SPEC.md Phase 3 #3, ADR-0004).
+
+### Finding 8 — delayed deletion cost
+Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003).
+`TODO(Alan)`: transient storage overhead of the grace window vs GC frequency.
+
 ## Deferred to later phases (data not yet collected)
 
-- Read-path zone-map pruning I/O savings on range scans (Phase 2 adds range scan).
-- `$/1M writes vs flush batch size` **hero curve** (Phase 3) — the artifact for the README first screen.
-- Tiered vs leveled read/write amplification on object storage vs local LSMTree v1 (Phase 2/3).
+- `$/1M writes vs flush batch size` **hero curve** (Phase 3) — the README artifact.
 - MinIO vs **real S3** commit-latency distribution (needs the $10 human run).
 
 ## Retrospective (write at the end of each phase)
