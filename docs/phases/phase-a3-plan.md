@@ -106,15 +106,19 @@ for each workload W:
 
 ## Anti-fraud / teeth (mutation self-checks) — MANDATORY
 
-| Mutation | Expectation | Status |
-|----------|-------------|--------|
-| **M1 ordering**: commit swaps `CURRENT` **before** writing the manifest object | crash between → `CURRENT` → missing manifest → **④ fails**; scan MUST go red | permanent test `test_mutation_ordering_is_caught` |
-| **M0 spec's blind PUT**: manifest CAS (`put_if_match` on `CURRENT`) → blind `put` | **Finding:** single-threaded crash scan does **NOT** catch it — CAS defends _concurrency_, not crash-atomicity (S3 PUT is atomic). Caught instead by the existing `test_concurrent_commit.py`. Documented, not silently substituted. | characterization test `test_blind_put_not_caught_single_threaded` + FINDINGS |
-| **M2 WAL premature retire** (stretch): retire WAL before manifest commit | crash between → data lost → **① fails** (WAL mode) | stretch |
+Every invariant is backed by a mutation the scan actually catches (round 2 closed
+the I2/I3 gap the verifier flagged). All mutations are test-side monkeypatches; `src/`
+is untouched.
 
-M0 is the spec's named mutation; our empirical result contradicts the spec's
-expectation, so we keep M1 (an ordering mutation the single-threaded scan genuinely
-catches) as the primary teeth and **report M0's real behaviour for Alan to adjudicate**.
+| Mutation | Invariant | Expectation | Test |
+|----------|-----------|-------------|------|
+| **M1 ordering**: commit swaps `CURRENT` **before** writing the manifest object | I4 + I1 | crash between → dangling `CURRENT` + lost data → red (22 violations) | `test_mutation_ordering_is_caught` |
+| **M3 dropped tombstone**: force `drop_tombstones=True` on every compaction | I3 | partial compaction drops a tombstone shadowing an older non-input value → key resurrects → red (6 × I3) | `test_mutation_dropped_tombstone_resurrects_is_caught` |
+| **I2 uncommitted-visible** | I2 | structurally unreachable by a single-threaded SUT mutation (recovery is CURRENT-anchored, commit is data-before-pointer); the I2 branch is proved non-vacuous by feeding the checker an orphan-carrying store | `test_i2_assertion_fires_on_uncommitted_visible_state` |
+| **M0 spec's blind PUT**: manifest CAS → blind `put` | (none) | single-threaded crash scan does **NOT** catch it — CAS defends _concurrency_, not crash-atomicity. Caught by the existing `test_concurrent_commit.py`. Documented, not silently substituted. | `test_blind_put_not_caught_single_threaded` |
+
+M0 (spec's named mutation) and I2 are both real invariants that no single-writer
+crash path can reach — reported as characterizations for Alan, not force-fitted.
 
 ## Task list
 

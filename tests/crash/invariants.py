@@ -96,15 +96,21 @@ def check_invariants(
     backing: InMemoryStore,
     config: EngineConfig,
     snapshot: dict[bytes, bytes],
+    deleted: set[bytes],
     crash_at: int,
     *,
     exact: bool,
 ) -> list[Violation]:
     """Assert the four recovery invariants for a single crash point.
 
-    ``snapshot`` = the durable logical state the oracle guarantees. ``exact=True``
+    ``snapshot`` = durable live state the oracle guarantees; ``deleted`` = keys
+    whose newest committed op is a delete (committed tombstones). ``exact=True``
     (durability="none") demands ``recovered.live == snapshot``; ``exact=False``
-    (WAL) demands ``recovered.live ⊇ snapshot`` (WAL may recover strictly more).
+    (WAL) checks the lower bound + structure only.
+
+    A recovered live key that is NOT in ``snapshot`` is classified:
+    - in ``deleted``  -> I3 (a committed-deleted key resurrected),
+    - otherwise       -> I2 (a never-committed key made visible).
     """
     state = walk_recovered_state(backing, config)
     violations: list[Violation] = []
@@ -122,18 +128,15 @@ def check_invariants(
             )
 
     if exact:
-        # I2 — no uncommitted key visible (recovered has nothing beyond the snapshot).
         for k, v in state.live.items():
-            if k not in snapshot:
+            if k in snapshot:
+                continue  # accounted for by I1
+            if k in deleted:
+                violations.append(
+                    Violation("I3", crash_at, f"deleted key {k!r} resurrected as live {v!r}")
+                )
+            else:
                 violations.append(
                     Violation("I2", crash_at, f"uncommitted key {k!r}={v!r} visible after recovery")
                 )
-        # I3 — no tombstone resurrection: a key the snapshot has deleted must not be live.
-        for k in state.tombstoned:
-            if k not in snapshot and k in state.live:
-                violations.append(
-                    Violation("I3", crash_at, f"deleted key {k!r} resurrected as {state.live[k]!r}")
-                )
-        # A committed-deleted key (absent from snapshot) reappearing as live is the
-        # same violation surfaced through I1/I2; the explicit I3 above names it.
     return violations

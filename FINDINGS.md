@@ -170,26 +170,47 @@ explain (e.g. why the RocksDB/LevelDB MANIFEST is written-then-pointer-swapped;
 why object-store engines put the atomic commit at a single CAS pointer)? What is
 the honest scope limit (in-memory model vs real S3 durability)?
 
-### Finding 10 — the scan has teeth: an ordering mutation is caught; a CAS mutation is not
+### Finding 10 — every invariant has a mutation that proves it is load-bearing
 
-**Raw data** (`scan_with_mutation`, workload `flushes_trigger_compaction`,
-`total_ops=38`, 39 crash points):
+Each of the four invariants is backed by a mutation the scan **actually catches**
+(so none is asserted-but-unproven). All mutations are test-side monkeypatches;
+`src/` is untouched. Raw data from `scan_with_mutation` / `check_invariants`:
+
+| invariant | mutation | result |
+|---|---|---|
+| **I1** committed data present | M1 reorder commit (below) | 16 × I1 `committed key … lost` |
+| **I4** manifest self-consistent | M1 reorder commit (below) | 6 × I4 `CURRENT references missing manifest object …` |
+| **I3** no tombstone resurrection | **M3** force `drop_tombstones=True` on every compaction | **6 × I3** `deleted key b'k' resurrected as live b'v2'` (crash points 38–43); un-mutated control 0 |
+| **I2** uncommitted invisible | positive-assertion test (below) | I2 `uncommitted key b'ghost'=b'x' visible` |
 
 - **M1 — reorder commit** (swap `CURRENT` to the new manifest **before** the
-  manifest object is written): **22 violations** — 6 × I4
-  (`CURRENT references missing manifest object …`) + 16 × I1
-  (`committed key … lost`). Reverted → 0 violations. This is the spike's tooth:
-  a crash between the pointer swap and the object write leaves CURRENT dangling.
+  manifest object is written), workload `flushes_trigger_compaction`
+  (`total_ops=38`): **22 violations** = 6 × I4 + 16 × I1. Reverted → 0. A crash
+  between the pointer swap and the object write leaves CURRENT dangling.
+- **M3 — dropped-tombstone resurrection**, workload `resurrection_bait`
+  (`total_ops=43`): dropping tombstones on a **partial** compaction deletes a
+  tombstone while an older `k=v2` survives in a non-input L1 SSTable → `k`
+  resurrects. The oracle knows `k` is committed-deleted, so it lands as **I3**
+  (not I2/I1) — 6 crash points, clean single-invariant signature. Un-mutated → 0.
+- **I2 — uncommitted-visible** is *structurally unreachable* by a single-threaded
+  SUT mutation: recovery is CURRENT-anchored and commit writes **data-before-pointer**,
+  so any ordering break surfaces as I4/I1 (that is exactly what M1 shows), never as
+  a silent extra key. There is no orphan-scanning recovery code to mutate. To prove
+  the I2 branch is not vacuous, `check_invariants` is fed a store whose CURRENT
+  manifest references an orphan SSTable carrying a never-committed key `ghost` →
+  it reports I2. (Same shape of result as M0: the invariant is real, but no
+  single-writer crash path reaches it.)
 - **M0 — manifest CAS → blind PUT** (the spec's named mutation): **0 violations**
-  under the single-threaded crash scan. On a single writer an S3 PUT is already
-  atomic, so dropping the `If-Match` changes nothing a crash can observe. The CAS
-  defends **concurrency**, not crash-atomicity — and that defense is already
-  proven by `test_concurrent_commit.py` (blind PUT → lost update there).
+  single-threaded. On one writer an S3 PUT is already atomic, so dropping `If-Match`
+  changes nothing a crash can observe. CAS defends **concurrency**, not
+  crash-atomicity — proven by `test_concurrent_commit.py` (blind PUT → lost update;
+  independent verifier measured seq=1 vs 4 with 4 writers).
 
-`TODO(Alan)`: decide framing — this is a genuine result about *what a
-single-threaded crash scan can and cannot prove*. Note for the writeup: crash
-consistency and concurrency consistency need **different** oracles; conflating
-them is a common mistake. (No ADR change; the commit protocol is unchanged.)
+`TODO(Alan)`: framing for the writeup — three of four invariants (I1/I4/I3) have a
+crash-path mutation; I2 and the CAS mutation (M0) are provably out of reach of a
+single-threaded crash oracle. The lesson: crash consistency and concurrency
+consistency need **different** oracles, and an invariant can be real yet
+unreachable by a given fault model. (No ADR change; the commit protocol is unchanged.)
 
 ## Deferred to later phases (data not yet collected)
 

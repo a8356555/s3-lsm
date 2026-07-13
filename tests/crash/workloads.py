@@ -25,6 +25,7 @@ from s3lsm.config import EngineConfig
 from s3lsm.engine import Engine
 from s3lsm.errors import CommitConflict
 from s3lsm.record import TOMBSTONE
+from s3lsm.sstable import encode_sstable
 
 from .faulty_store import FaultyStore, InMemoryStore, SimulatedCrash
 from .invariants import Violation, check_invariants
@@ -74,10 +75,13 @@ def _make_config(durability: str) -> EngineConfig:
 # --------------------------------------------------------------------------- #
 class LogicalModel:
     """Tracks the durable live state as flushes commit. ``pending`` mirrors the
-    memtable; a ``flush`` folds it into ``committed`` (put sets, delete shadows)."""
+    memtable; a ``flush`` folds it into ``committed`` (put sets, delete shadows).
+    ``deleted`` records keys whose newest committed op is a delete — a committed
+    tombstone — so the checker can tell an I3 resurrection from an I2 phantom."""
 
     def __init__(self) -> None:
         self.committed: dict[bytes, bytes] = {}
+        self.deleted: set[bytes] = set()
         self.pending: dict[bytes, object] = {}  # value bytes | TOMBSTONE
 
     def apply(self, step: Step) -> None:
@@ -90,13 +94,15 @@ class LogicalModel:
             for k, v in self.pending.items():
                 if v is TOMBSTONE:
                     self.committed.pop(k, None)
+                    self.deleted.add(k)
                 else:
                     self.committed[k] = v  # type: ignore[assignment]
+                    self.deleted.discard(k)  # a re-put un-deletes
             self.pending.clear()
         # compact / gc: no change to the durable live set
 
-    def snapshot(self) -> dict[bytes, bytes]:
-        return dict(self.committed)
+    def snapshot(self) -> tuple[dict[bytes, bytes], set[bytes]]:
+        return dict(self.committed), set(self.deleted)
 
 
 def _apply_step(engine: Engine, step: Step) -> None:
@@ -124,8 +130,11 @@ def _swap_indices(op_log: list[tuple[str, str]], current_key: str) -> list[int]:
     return [i for i, (method, key) in enumerate(op_log) if key == current_key and method in writes]
 
 
-def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[tuple[int, dict]]]:
-    """No-crash run: returns (total_ops, [(boundary, snapshot), ...]).
+_Boundary = tuple[int, dict, set]  # (op-count boundary, committed live, committed-deleted)
+
+
+def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[_Boundary]]:
+    """No-crash run: returns (total_ops, [(boundary, committed, deleted), ...]).
 
     A ``boundary`` is the op count at which a commit's CURRENT-swap completes — read
     from the op-log, NOT the op count after ``flush()`` returns (which in WAL mode
@@ -136,7 +145,7 @@ def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[t
     _QUEUE[:] = [recorder]
     engine = Engine.open(config)
     logical = LogicalModel()
-    boundaries: list[tuple[int, dict]] = [(0, {})]  # nothing durable before the first commit
+    boundaries: list[_Boundary] = [(0, {}, set())]  # nothing durable before the first commit
     prev_swaps = 0
     for step in workload:
         _apply_step(engine, step)
@@ -144,7 +153,8 @@ def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[t
         swaps = _swap_indices(recorder.op_log, config.current_key)
         if len(swaps) > prev_swaps:  # this step committed (flush / compact / gc)
             commit_op_index = swaps[-1]  # 0-based op index of the CURRENT-swap
-            boundaries.append((commit_op_index + 1, logical.snapshot()))
+            committed, deleted = logical.snapshot()
+            boundaries.append((commit_op_index + 1, committed, deleted))
             prev_swaps = len(swaps)
     return recorder.op_count, boundaries
 
@@ -167,14 +177,17 @@ def _run_one(workload: list[Step], config: EngineConfig, crash_at: int) -> InMem
     return backing
 
 
-def _durable_snapshot(boundaries: list[tuple[int, dict]], crash_at: int) -> dict[bytes, bytes]:
-    snap: dict[bytes, bytes] = {}
-    for boundary, s in boundaries:
+def _durable_snapshot(
+    boundaries: list[_Boundary], crash_at: int
+) -> tuple[dict[bytes, bytes], set[bytes]]:
+    committed: dict[bytes, bytes] = {}
+    deleted: set[bytes] = set()
+    for boundary, c, d in boundaries:
         if boundary <= crash_at:
-            snap = s
+            committed, deleted = c, d
         else:
             break
-    return snap
+    return committed, deleted
 
 
 # --------------------------------------------------------------------------- #
@@ -195,8 +208,10 @@ def scan_all_crash_points(workload: list[Step], durability: str = "none") -> Sca
         violations: list[Violation] = []
         for k in range(total_ops + 1):
             backing = _run_one(workload, config, k)
-            snapshot = _durable_snapshot(boundaries, k)
-            violations.extend(check_invariants(backing, config, snapshot, k, exact=exact))
+            snapshot, deleted = _durable_snapshot(boundaries, k)
+            violations.extend(
+                check_invariants(backing, config, snapshot, deleted, k, exact=exact)
+            )
     return ScanReport(total_ops, total_ops + 1, violations)
 
 
@@ -245,19 +260,76 @@ def _commit_blind_put_current(self, apply_fn):  # noqa: ANN001
         return new
 
 
-_MUTATIONS = {
+_COMMIT_MUTATIONS = {
     "current_before_manifest": _commit_current_before_manifest,
     "blind_put_current": _commit_blind_put_current,
 }
 
 
+@contextlib.contextmanager
+def _mutation_patch(mutation: str):
+    """Monkeypatch the SUT for the duration of a scan; test-side only, src/ untouched."""
+    if mutation in _COMMIT_MUTATIONS:
+        orig = manifest_mod.ManifestStore.commit
+        manifest_mod.ManifestStore.commit = _COMMIT_MUTATIONS[mutation]
+        try:
+            yield
+        finally:
+            manifest_mod.ManifestStore.commit = orig
+    elif mutation == "force_drop_tombstones":
+        # M3 BUG: drop tombstones on EVERY compaction (only a full compaction may
+        # legitimately drop them). On a partial compaction this deletes a tombstone
+        # while an older value for the key survives in a non-input SSTable -> the
+        # key resurrects as a live value (invariant I3).
+        orig = engine_mod.execute_compaction
+
+        def _forced(job, store, config, *, drop_tombstones):  # noqa: ANN001, ARG001
+            return orig(job, store, config, drop_tombstones=True)
+
+        engine_mod.execute_compaction = _forced
+        try:
+            yield
+        finally:
+            engine_mod.execute_compaction = orig
+    else:  # pragma: no cover - guarded by callers
+        raise KeyError(mutation)
+
+
 def scan_with_mutation(workload: list[Step], mutation: str) -> ScanReport:
-    orig = manifest_mod.ManifestStore.commit
-    manifest_mod.ManifestStore.commit = _MUTATIONS[mutation]
-    try:
+    with _mutation_patch(mutation):
         return scan_all_crash_points(workload, durability="none")
-    finally:
-        manifest_mod.ManifestStore.commit = orig
+
+
+def make_uncommitted_visible_case() -> tuple[InMemoryStore, EngineConfig, dict, set]:
+    """Build a store whose CURRENT manifest references an orphan SSTable carrying a
+    never-committed key ('ghost'), modelling a recovery that surfaced un-committed
+    content. Returns (backing, config, snapshot, deleted) for a direct
+    ``check_invariants`` call — used to prove the I2 assertion is not vacuous (the
+    SUT itself cannot reach this state single-threaded; see the I2 characterization)."""
+    config = _make_config("none")
+    backing = InMemoryStore()
+    with _patched():
+        _QUEUE[:] = [FaultyStore(backing, crash_at=None)]
+        engine = Engine.open(config)
+        engine.put("a", "1")
+        engine.flush()
+        manifest = engine.current_manifest()
+
+    ghost_blob = encode_sstable([(b"ghost", b"x")], config.block_size)
+    ghost_key = config.key("sstable", "ghost.sst")
+    backing.put(ghost_key, ghost_blob)
+    ghost_meta = manifest_mod.SSTableMeta(
+        key=ghost_key, min_key=b"ghost", max_key=b"ghost",
+        num_entries=1, size_bytes=len(ghost_blob), level=0,
+    )
+    spliced = manifest.with_added_sstable(ghost_meta)
+    manifest_key = config.key("manifest", "spliced.json")
+    backing.put(manifest_key, spliced.to_json())
+    pointer = json.dumps(
+        {"format_version": 2, "manifest_key": manifest_key, "seq": spliced.seq}
+    ).encode()
+    backing.put(config.current_key, pointer)
+    return backing, config, {b"a": b"1"}, set()
 
 
 # --------------------------------------------------------------------------- #
@@ -305,6 +377,18 @@ NAMED_WORKLOADS: dict[str, list[Step]] = {
         ("put", "k", _b("3")), ("flush",),
         ("compact",),
     ],
+    # 7. Resurrection bait: a tombstone (in L0) shadows an older value that lives in
+    #    a non-input L1 SSTable, then a PARTIAL compaction runs. Correct engine keeps
+    #    the tombstone (k stays deleted); the M3 mutation drops it -> k resurrects (I3).
+    "resurrection_bait": [
+        ("put", "k", _b("v1")), ("flush",),   # A seq1 L0
+        ("put", "k", _b("v2")), ("flush",),   # B seq2 L0  -> full compaction next
+        ("compact",),                          # A,B -> C seq2 L1 {k:v2}
+        ("del", "k"), ("flush",),             # D seq3 L0 {k:tombstone}
+        ("put", "z", _b("1")), ("flush",),    # E seq4 L0  -> L0={D,E}
+        ("compact",),                          # PARTIAL: inputs {D,E}, C(L1) not input
+        ("put", "w", _b("9")), ("flush",),    # trailing ops so a resurrection persists
+    ],                                         #   across many post-compaction crash points
 }
 
 

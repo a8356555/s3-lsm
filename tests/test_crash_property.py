@@ -65,6 +65,34 @@ def test_mutation_ordering_is_caught() -> None:
     assert report.violations, "ordering mutation was NOT caught — checker has no teeth"
 
 
+def test_mutation_dropped_tombstone_resurrects_is_caught() -> None:
+    """TEETH (I3): force `drop_tombstones=True` on EVERY compaction. On the partial
+    compaction in `resurrection_bait`, the tombstone for `k` is dropped while an
+    older `k=v2` survives in a non-input L1 SSTable -> `k` resurrects. The oracle
+    knows `k` is committed-deleted, so this must surface specifically as I3."""
+    from tests.crash.workloads import scan_with_mutation
+
+    report = scan_with_mutation(NAMED_WORKLOADS["resurrection_bait"], "force_drop_tombstones")
+    i3 = [v for v in report.violations if v.invariant == "I3"]
+    assert i3, f"dropped-tombstone resurrection NOT caught as I3; violations={report.violations}"
+
+
+def test_i2_assertion_fires_on_uncommitted_visible_state() -> None:
+    """TEETH (I2): the single-threaded crash SUT cannot itself surface uncommitted
+    data — recovery is CURRENT-anchored and commit writes data-before-pointer, so
+    any ordering break shows up as I4/I1 (proved by test_mutation_ordering_is_caught),
+    not as silent uncommitted-visible. To prove the I2 branch is not vacuous we feed
+    the checker a store whose CURRENT manifest references an orphan SSTable carrying a
+    never-committed key; the checker must report I2."""
+    from tests.crash.invariants import check_invariants
+    from tests.crash.workloads import make_uncommitted_visible_case
+
+    backing, config, snapshot, deleted = make_uncommitted_visible_case()
+    violations = check_invariants(backing, config, snapshot, deleted, crash_at=0, exact=True)
+    i2 = [v for v in violations if v.invariant == "I2"]
+    assert i2, f"I2 assertion did not fire on an uncommitted-visible store; got {violations}"
+
+
 def test_blind_put_not_caught_single_threaded() -> None:
     """CHARACTERIZATION (spec's M0): replacing the CURRENT CAS (put_if_match) with a
     blind put is INVISIBLE to a single-threaded crash scan — CAS defends concurrency,
