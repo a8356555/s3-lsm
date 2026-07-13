@@ -1,7 +1,7 @@
 # s3-lsm — Future Directions (TODO / spike backlog)
 
 > 2026-07-11 腦力激盪。這些是 s3-lsm 之後或並行的進階實驗方向，源自
-> [db-hardware-evolution-research](../../docs/db-hardware-evolution-research-2026-07.md)。
+> [db-hardware-evolution-research](../../docs/research/db-hardware-evolution-research-2026-07.md)。
 > 每項標可做性（★=需特殊硬體，★★★★★=純軟體白送）+ impress 點 + spike scope + kill criteria。
 > **不要一次開多個**——s3-lsm 主線收完再挑一個。
 
