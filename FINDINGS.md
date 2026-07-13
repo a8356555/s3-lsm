@@ -133,6 +133,64 @@ where an implicit contract would have bitten in production.
 Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003).
 `TODO(Alan)`: transient storage overhead of the grace window vs GC frequency.
 
+## Phase A3 — crash consistency proven at every IO-op boundary
+
+> Setup: an in-memory store models S3 conditional-write semantics
+> (`If-None-Match` / `If-Match`); a `FaultyStore` counts every IO op and raises
+> a deterministic crash before op `k`. For each workload the scan crashes before
+> **every** op boundary `k in range(total_ops+1)`, recovers, and re-checks four
+> invariants against an **engine-independent** oracle (structural manifest walk +
+> logical durable snapshot; the engine's own read path is never used to certify
+> itself). Fully deterministic, no MinIO. Harness: `tests/crash/`, driver
+> `tests/test_crash_property.py`. Complements the existing real-SIGKILL tests
+> (`test_crash_recovery*.py`) which validate the seam against a real backend;
+> this proves the *protocol* across all boundaries.
+
+### Finding 9 — recovery invariants hold at 100% of IO-op crash boundaries
+
+**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 16 passed):
+
+| workload | steps | none: ops / crash-points / violations | wal: ops / crash-points / violations |
+|---|---|---|---|
+| put_only | 3 | 5 / 6 / 0 | 13 / 14 / 0 |
+| delete_then_reput | 6 | 15 / 16 / 0 | 27 / 28 / 0 |
+| interleaved_put_delete | 8 | 10 / 11 / 0 | 27 / 28 / 0 |
+| overwrite_same_key | 7 | 25 / 26 / 0 | 37 / 38 / 0 |
+| flushes_trigger_compaction | 10 | 38 / 39 / 0 | 53 / 54 / 0 |
+| compact_then_gc | 8 | 31 / 32 / 0 | 43 / 44 / 0 |
+| **named total** | | **130 crash points, 0 violations** | **206 crash points, 0 violations** |
+
+Plus hypothesis-generated `put/delete/flush/compact` mixes (40 examples, each
+exhaustively crash-scanned) — 0 violations. The four invariants: ① committed data
+present, ② uncommitted data invisible, ③ no tombstone resurrection, ④ manifest
+self-consistent (CURRENT → manifest → every live SSTable resolves).
+
+`TODO(Alan)`: interpretation — which production system does this exercise
+explain (e.g. why the RocksDB/LevelDB MANIFEST is written-then-pointer-swapped;
+why object-store engines put the atomic commit at a single CAS pointer)? What is
+the honest scope limit (in-memory model vs real S3 durability)?
+
+### Finding 10 — the scan has teeth: an ordering mutation is caught; a CAS mutation is not
+
+**Raw data** (`scan_with_mutation`, workload `flushes_trigger_compaction`,
+`total_ops=38`, 39 crash points):
+
+- **M1 — reorder commit** (swap `CURRENT` to the new manifest **before** the
+  manifest object is written): **22 violations** — 6 × I4
+  (`CURRENT references missing manifest object …`) + 16 × I1
+  (`committed key … lost`). Reverted → 0 violations. This is the spike's tooth:
+  a crash between the pointer swap and the object write leaves CURRENT dangling.
+- **M0 — manifest CAS → blind PUT** (the spec's named mutation): **0 violations**
+  under the single-threaded crash scan. On a single writer an S3 PUT is already
+  atomic, so dropping the `If-Match` changes nothing a crash can observe. The CAS
+  defends **concurrency**, not crash-atomicity — and that defense is already
+  proven by `test_concurrent_commit.py` (blind PUT → lost update there).
+
+`TODO(Alan)`: decide framing — this is a genuine result about *what a
+single-threaded crash scan can and cannot prove*. Note for the writeup: crash
+consistency and concurrency consistency need **different** oracles; conflating
+them is a common mistake. (No ADR change; the commit protocol is unchanged.)
+
 ## Deferred to later phases (data not yet collected)
 
 - `$/1M writes vs flush batch size` **hero curve** (Phase 3) — the README artifact.
