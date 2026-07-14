@@ -212,6 +212,72 @@ single-threaded crash oracle. The lesson: crash consistency and concurrency
 consistency need **different** oracles, and an invariant can be real yet
 unreachable by a given fault model. (No ADR change; the commit protocol is unchanged.)
 
+## A2 — Time-travel / branching: the immutable-manifest "free lunch" and its one bill
+
+> Spike: `docs/phases/phase-a2-plan.md`; decisions: ADR-0005. All numbers below
+> are from the in-memory S3-faithful model (`tests/test_branching.py`), the same
+> faithful-model argument A3 makes; MinIO integration is env-gated (a `node`
+> process holds :9000 in this box, so the 18 MinIO tests are deselected, not run).
+
+### F-A2-1 — A branch is one small PUT; isolation is *inherited*, not enforced.
+
+`Engine.branch(name)` writes a single `CURRENT-<name>` pointer at the source
+manifest key and copies **zero** SSTables/manifests. Two branches read identical
+physical objects until one commits; a write CAS-swaps only that branch's pointer.
+Branch isolation (`test_branch_isolation_writes_do_not_cross`, green) is therefore
+a *consequence* of pointer independence + immutability — the write path gained
+**0 lines** to make it hold. `main` keeps the pre-A2 `CURRENT` key verbatim, so the
+A3 crash suite (20) and the full non-integration suite are byte-for-byte unaffected
+(66 → 72 = the 6 new tests; `20 passed` crash suite unchanged).
+
+`TODO(Alan)`: the interpretation — *which production system this explains* (Neon's
+"branch is a pointer at an LSN"; Dolt/git-for-data). One paragraph, hand-written.
+
+### F-A2-2 — The bill lands entirely on GC, and it is ~10 lines.
+
+"Is this object still referenced?" stops being a single-manifest question the moment
+a second pointer exists. The whole cost of branching is one guard in
+`collect_garbage`: `referenced = ⋃ head(b).sstables` over all `CURRENT*`, then
+`o.key not in referenced`. Measured diff (`git diff --numstat`):
+`compaction.py` **0 lines changed**; the GC-critical code (guard + the
+`_referenced_sstable_keys` helper) is **~10 non-comment lines**. Kill-clause
+threshold was 200 LOC of compaction/GC rewrite → **not triggered** (ADR-0005 §
+"blast radius"). The thesis "almost free" survives contact with the code: free to
+branch, ~10 lines to GC safely.
+
+### F-A2-3 — Removing that guard silently eats a sibling branch (mutation has teeth).
+
+With the guard disabled (`referenced = set()`), `main` compacts a shared SSTable to
+`obsolete`, GCs it, and a cold reopen of `dev` — which never wrote that key — raises
+`NotFound` on the deleted object:
+
+```
+src/s3lsm/store→ InMemoryStore.get:  raise NotFound(key)
+E   s3lsm.errors.NotFound: t/sstable/22b6783ff1a84e659771c99963ea16c4.sst
+FAILED tests/test_branching.py::test_gc_does_not_delete_sstable_referenced_by_other_branch
+1 failed in 1.35s
+```
+
+Guard restored → `6 passed`. The failure is *cross-branch data loss with no error at
+delete time* — the object is gone and only surfaces on the sibling's next read. This
+is the specific hazard the spec's named mutation ("GC ignores branch references")
+targets; `test_MUTATION_gc_ignoring_branches_deletes_live_sstable` asserts it as a
+positive teeth test too.
+
+`TODO(Alan)`: the interpretation — this is why a shared-storage brancher (Neon,
+LakeFS) needs a *retention model*, not just a delete-when-obsolete sweeper. Tie to
+ADR-0005 Decision 2 (Option A default vs a bounded retention horizon).
+
+### F-A2-4 — PITR is a forward commit of an old manifest's content (history kept).
+
+`restore(snapshot)` re-commits the target snapshot's live set with a bumped seq and
+`parent_manifest_key = current head`, so seq stays monotonic and lineage is walkable
+(`snapshots()`), rather than a destructive pointer rewind
+(`test_pitr_reads_historical_value_after_restore`, green). **Known limit** (ADR-0005
+Consequences): under the Option-A GC default, restore reaches a snapshot only while
+its SSTables survive GC — deep PITR *past a compaction* needs a retention horizon.
+`TODO(Alan)`: is a PITR horizon in scope for a later phase, and what window?
+
 ## Deferred to later phases (data not yet collected)
 
 - `$/1M writes vs flush batch size` **hero curve** (Phase 3) — the README artifact.

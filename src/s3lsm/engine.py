@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from . import wal
@@ -20,7 +21,7 @@ from .compaction import (
     execute_compaction,
 )
 from .config import EngineConfig
-from .manifest import Manifest, ManifestStore, SSTableMeta
+from .manifest import BranchHead, Manifest, ManifestStore, SnapshotInfo, SSTableMeta
 from .memtable import MemTable
 from .record import Lookup
 from .sstable import SSTableReader, encode_sstable
@@ -45,6 +46,17 @@ def _as_bytes(x: str | bytes) -> bytes:
 
 def _now_iso() -> str:
     return datetime.now(UTC).strftime(_ISO)
+
+
+def _validate_branch_name(name: str) -> None:
+    """Branch names must be non-empty, not the reserved base ``main``, and free of
+    ``/`` (which would break the object-key layout). Boundary validation, A2."""
+    if not name:
+        raise ValueError("branch name must be non-empty")
+    if name == "main":
+        raise ValueError("'main' is the reserved base branch name")
+    if "/" in name:
+        raise ValueError(f"branch name may not contain '/': {name!r}")
 
 
 class Engine:
@@ -255,10 +267,17 @@ class Engine:
         if current is None:
             return []
         now = now or datetime.now(UTC)
+        # A2 deep water: an object obsolete on THIS branch may still be a live
+        # SSTable on another branch. Reference is a DAG-of-branches question now,
+        # not a single-manifest one — never delete anything a branch head still
+        # references (ADR-0005 Decision 2, Option A). Removing this guard silently
+        # corrupts sibling branches (proved by test_MUTATION_gc_ignoring_branches).
+        referenced = self._referenced_sstable_keys()
         deletable = [
             o.key
             for o in current[0].obsolete
-            if (now - datetime.strptime(o.obsolete_at, _ISO).replace(tzinfo=UTC)).total_seconds()
+            if o.key not in referenced
+            and (now - datetime.strptime(o.obsolete_at, _ISO).replace(tzinfo=UTC)).total_seconds()
             >= grace_seconds
         ]
         for k in deletable:
@@ -266,6 +285,47 @@ class Engine:
         if deletable:
             self._manifests.commit(lambda base: base.with_gc(set(deletable)))
         return deletable
+
+    # -- A2 branching (control plane; thin wrappers over ManifestStore) ------
+    def branch(self, name: str, from_snapshot: str | None = None) -> Engine:
+        """Fork a new branch ``name`` at ``from_snapshot`` (a manifest_key; default
+        = this engine's current head) and return an Engine bound to it. The fork is
+        a single small pointer PUT — no data is copied (ADR-0005). Raises
+        ``ValueError`` for an invalid name and ``BranchExists`` for a duplicate."""
+        _validate_branch_name(name)
+        if from_snapshot is not None:
+            source_key = from_snapshot
+            seq = Manifest.from_json(self._store.get(from_snapshot)).seq
+        else:
+            current = self._manifests.load_current()
+            if current is None:
+                raise ValueError("cannot branch: nothing committed on this branch yet")
+            _manifest, _etag, source_key = current
+            seq = _manifest.seq
+        self._manifests.create_branch_pointer(name, source_key, seq)
+        return Engine.open(replace(self._config, branch=name))
+
+    def restore(self, snapshot: str) -> None:
+        """Rewind this branch's visible state to ``snapshot`` (a manifest_key) via a
+        forward CAS commit (PITR). History is preserved (ADR-0005)."""
+        self._manifests.restore(snapshot)
+
+    def list_branches(self) -> list[BranchHead]:
+        """Every branch pointer in the store (name, seq, manifest_key)."""
+        return self._manifests.list_branch_heads()
+
+    def snapshots(self) -> list[SnapshotInfo]:
+        """This branch's history newest → oldest (walks parent_manifest_key)."""
+        return self._manifests.snapshots()
+
+    def _referenced_sstable_keys(self) -> set[str]:
+        """Union of live SSTable keys across ALL branch heads — the set GC must
+        never delete from (ADR-0005 Decision 2, Option A)."""
+        referenced: set[str] = set()
+        for head in self._manifests.list_branch_heads():
+            manifest = Manifest.from_json(self._store.get(head.manifest_key))
+            referenced.update(s.key for s in manifest.sstables)
+        return referenced
 
     # -- helpers ------------------------------------------------------------
     def current_manifest(self) -> Manifest | None:

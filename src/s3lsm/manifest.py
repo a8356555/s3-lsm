@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from .config import EngineConfig
-from .errors import CommitConflict
+from .errors import BranchExists, CommitConflict
 from .store import ObjectStore
 
 _FORMAT_VERSION = 2
@@ -90,6 +90,10 @@ class Manifest:
     # the only thing standing between a stray/old WAL object and a resurrection —
     # see wal.replay and ADR-0004). -1 == nothing flushed yet.
     flushed_wal_seq: int = -1
+    # A2 branching: the manifest object this one was committed on top of (the
+    # history spine walked by snapshots()/restore). None at genesis. Stamped by
+    # ManifestStore.commit, not by the with_* transforms. See ADR-0005.
+    parent_manifest_key: str | None = None
 
     @staticmethod
     def empty() -> Manifest:
@@ -142,6 +146,22 @@ class Manifest:
         kept = tuple(o for o in self.obsolete if o.key not in deleted_keys)
         return replace(self, seq=self.seq + 1, obsolete=kept, created_at=_now_iso())
 
+    def with_restored(self, target: Manifest) -> Manifest:
+        """Rewind visible state to ``target``'s live set (A2 PITR / restore).
+
+        Adopts target's ``sstables``/``obsolete``/``flushed_wal_seq`` but keeps a
+        forward-only ``seq`` (self.seq + 1) so manifest keys stay monotonic and
+        lineage is preserved — a rewind of visible state, not of history. ADR-0005.
+        """
+        return replace(
+            self,
+            seq=self.seq + 1,
+            sstables=target.sstables,
+            obsolete=target.obsolete,
+            flushed_wal_seq=target.flushed_wal_seq,
+            created_at=_now_iso(),
+        )
+
     def live_by_recency(self) -> list[SSTableMeta]:
         """Live SSTables newest → oldest (descending created_seq)."""
         return sorted(self.sstables, key=lambda s: (s.created_seq, s.key), reverse=True)
@@ -154,6 +174,7 @@ class Manifest:
             "sstables": [s.to_dict() for s in self.sstables],
             "obsolete": [o.to_dict() for o in self.obsolete],
             "flushed_wal_seq": self.flushed_wal_seq,
+            "parent_manifest_key": self.parent_manifest_key,
         }
         return json.dumps(doc, indent=2).encode()
 
@@ -166,7 +187,26 @@ class Manifest:
             created_at=doc["created_at"],
             obsolete=tuple(ObsoleteEntry.from_dict(o) for o in doc.get("obsolete", [])),
             flushed_wal_seq=doc.get("flushed_wal_seq", -1),
+            parent_manifest_key=doc.get("parent_manifest_key"),
         )
+
+
+@dataclass(frozen=True)
+class BranchHead:
+    """Where a branch pointer currently points (A2 branching)."""
+
+    name: str  # "main" for the base branch, else the branch name
+    seq: int
+    manifest_key: str
+
+
+@dataclass(frozen=True)
+class SnapshotInfo:
+    """One point on a branch's history spine (walked via parent_manifest_key)."""
+
+    seq: int
+    manifest_key: str
+    created_at: str
 
 
 class ManifestStore:
@@ -177,15 +217,19 @@ class ManifestStore:
         # this to prove a conflict+retry actually happened (anti-fraud).
         self.commit_attempts = 0
 
-    def load_current(self) -> tuple[Manifest, str] | None:
-        """Return (manifest, current_pointer_etag) or None if uninitialised."""
+    def load_current(self) -> tuple[Manifest, str, str] | None:
+        """Return (manifest, current_pointer_etag, manifest_key) or None.
+
+        ``manifest_key`` (3rd element, added for A2) is the object the branch
+        pointer currently names — commit() stamps it as the new manifest's parent.
+        """
         pointer = self._store.try_get_with_etag(self._config.current_key)
         if pointer is None:
             return None
         doc, etag = pointer
         manifest_key = json.loads(doc)["manifest_key"]
         manifest = Manifest.from_json(self._store.get(manifest_key))
-        return manifest, etag
+        return manifest, etag, manifest_key
 
     def commit(self, apply_fn: Callable[[Manifest], Manifest]) -> Manifest:
         """Optimistic CAS commit. ``apply_fn`` is pure and re-applied on every
@@ -195,7 +239,8 @@ class ManifestStore:
             self.commit_attempts += 1
             current = self.load_current()
             base = current[0] if current is not None else Manifest.empty()
-            new = apply_fn(base)
+            # A2: link the new manifest to the one it rebased onto (history spine).
+            new = replace(apply_fn(base), parent_manifest_key=current[2] if current else None)
 
             manifest_key = self._config.key(
                 "manifest", f"{new.seq:020d}-{uuid.uuid4().hex[:8]}.json"
@@ -224,3 +269,69 @@ class ManifestStore:
                 # Someone advanced CURRENT first. Our manifest object is now an
                 # orphan (cleanup deferred, ADR-0003). Rebase and retry.
                 continue
+
+    # -- A2 branching: pointer operations over the same immutable manifests ----
+    def create_branch_pointer(
+        self, name: str, source_manifest_key: str, seq: int
+    ) -> None:
+        """Create ``CURRENT-<name>`` pointing at an existing manifest (redirect
+        fork, ADR-0005). ``put_if_absent`` makes a name clash a loud BranchExists.
+        No data is copied — the new branch shares every physical object with its
+        source until it writes."""
+        branch_key = self._config.key(f"CURRENT-{name}")
+        pointer = json.dumps(
+            {
+                "format_version": _FORMAT_VERSION,
+                "manifest_key": source_manifest_key,
+                "seq": seq,
+            }
+        ).encode()
+        try:
+            self._store.put_if_absent(branch_key, pointer)
+        except CommitConflict as e:
+            raise BranchExists(name) from e
+
+    def restore(self, target_manifest_key: str) -> Manifest:
+        """Rewind this store's branch to ``target_manifest_key``'s live set via a
+        forward CAS commit (PITR). History is preserved (ADR-0005)."""
+        target = Manifest.from_json(self._store.get(target_manifest_key))
+        return self.commit(lambda base: base.with_restored(target))
+
+    def list_branch_heads(self) -> list[BranchHead]:
+        """Every branch pointer in the store, as (name, seq, manifest_key)."""
+        prefix = self._config.branch_pointer_prefix
+        heads: list[BranchHead] = []
+        for key in self._store.list_keys(prefix):
+            pointer = self._store.try_get_with_etag(key)
+            if pointer is None:  # raced deletion; skip
+                continue
+            doc = json.loads(pointer[0])
+            heads.append(
+                BranchHead(
+                    name=self._branch_name_from_key(key),
+                    seq=doc["seq"],
+                    manifest_key=doc["manifest_key"],
+                )
+            )
+        return heads
+
+    def snapshots(self) -> list[SnapshotInfo]:
+        """This branch's history, newest → oldest, walking parent_manifest_key."""
+        current = self.load_current()
+        if current is None:
+            return []
+        manifest, _etag, manifest_key = current
+        out: list[SnapshotInfo] = []
+        key: str | None = manifest_key
+        while key is not None:
+            out.append(SnapshotInfo(manifest.seq, key, manifest.created_at))
+            parent = manifest.parent_manifest_key
+            if parent is None:
+                break
+            manifest = Manifest.from_json(self._store.get(parent))
+            key = parent
+        return out
+
+    def _branch_name_from_key(self, key: str) -> str:
+        suffix = key[len(self._config.branch_pointer_prefix):]
+        return "main" if suffix == "" else suffix.lstrip("-")

@@ -33,6 +33,12 @@ class EngineConfig:
     durability: str = "none"  # "none" (Phase 1 behaviour) | "batched_wal"
     wal_batch_size: int = 1  # ops per WAL object; 1 = durable-per-write
 
+    # -- Phase A2: branching --
+    # Which branch this engine operates on. "main" maps to the pre-A2 ``CURRENT``
+    # key verbatim (backward compatibility: existing tests + the A3 crash suite
+    # address exactly ``<prefix>/CURRENT``); named branches get ``CURRENT-<name>``.
+    branch: str = "main"
+
     def key(self, *parts: str) -> str:
         """Build a fully-qualified object key under this engine's prefix."""
         segments = [p for p in (self.prefix, *parts) if p]
@@ -40,4 +46,12 @@ class EngineConfig:
 
     @property
     def current_key(self) -> str:
+        if self.branch == "main":
+            return self.key("CURRENT")
+        return self.key(f"CURRENT-{self.branch}")
+
+    @property
+    def branch_pointer_prefix(self) -> str:
+        """Prefix that ``list_keys`` uses to enumerate every branch pointer
+        (``CURRENT`` for main and ``CURRENT-<name>`` for the rest)."""
         return self.key("CURRENT")

@@ -24,7 +24,6 @@ import s3lsm.engine as engine_mod
 from s3lsm.config import EngineConfig
 from s3lsm.engine import Engine
 from s3lsm.errors import NotFound
-
 from tests.crash.faulty_store import InMemoryStore
 
 # BranchExists is introduced by the A2 implementation; import lazily so the red

@@ -21,3 +21,7 @@ class CommitConflict(S3LSMError):
 
 class CorruptSSTable(S3LSMError):
     """An SSTable blob failed structural validation (bad magic, truncated, ...)."""
+
+
+class BranchExists(S3LSMError):
+    """A branch pointer already exists for the requested name (A2 branching)."""

@@ -2,6 +2,9 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+# uv writes a lockfile on `uv run`; this repo pins versions in pyproject.toml
+# (reproducibility contract) rather than tracking the lockfile.
+uv.lock
 .venv/
 venv/
 .pytest_cache/
