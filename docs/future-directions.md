@@ -1,7 +1,7 @@
 # s3-lsm — Future Directions (TODO / spike backlog)
 
 > 2026-07-11 腦力激盪。這些是 s3-lsm 之後或並行的進階實驗方向，源自
-> [db-hardware-evolution-research](../../docs/research/db-hardware-evolution-research-2026-07.md)。
+> [db-hardware-evolution-research](../../../docs/research/db-hardware-evolution-research-2026-07.md)。
 > 每項標可做性（★=需特殊硬體，★★★★★=純軟體白送）+ impress 點 + spike scope + kill criteria。
 > **不要一次開多個**——s3-lsm 主線收完再挑一個。
 
@@ -64,7 +64,7 @@ ANN 索引（HNSW）的刪除跟 LSM 一樣難（刪節點破圖）→ 實務全
 - impress：接研究的 PushdownDB（S3 Select 縮短查詢 6.7×）
 
 ### C3. GPU-accelerated scan/join ★★★☆☆
-CPU 壓縮格式過濾 + GPU join，量 PCIe 瓶頸。跟 llama-serve 的 GPU 經驗疊。
+CPU 壓縮格式過濾 + GPU join，量 PCIe 瓶頸。
 - 需 spot GPU（L4/A10G）
 
 ### C4. CXL memory tiering（模擬）★★☆☆☆

@@ -13,7 +13,7 @@
 > conditional writes. On a pinned MinIO, the CAS contract holds, a mid-flush
 > crash never corrupts committed state, and **the single-writer commit point
 > costs a measurable 2.6× CAS-attempt amplification at 8 concurrent writers**.
-> Full data and interpretation: **[FINDINGS.md](FINDINGS.md)**.
+> Full data and interpretation: **[FINDINGS.md](docs/FINDINGS.md)**.
 
 ## Key numbers (local MinIO — a lower bound, not real S3)
 

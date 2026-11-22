@@ -15,7 +15,7 @@
 
 ## Finding 1 — Conditional-write CAS actually works, and is version-gated
 
-**Raw data** (docs/spike-conditional-writes.md, [`spike-raw-results.json`](docs/spike-raw-results.json)):
+**Raw data** (docs/spike-conditional-writes.md, [`spike-raw-results.json`](spike-raw-results.json)):
 - MinIO `RELEASE.2025-04-08T15-41-24Z`: all 7 CAS capability checks pass
   (If-None-Match fresh→200, existing→412; If-Match correct→200, stale→412;
   losing write did not mutate the object).
