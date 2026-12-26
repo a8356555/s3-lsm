@@ -7,7 +7,7 @@
 # of the Phase 0 spike's findings (see docs/spike-conditional-writes.md).
 services:
   minio:
-    image: minio/minio:RELEASE.2025-04-08T15-41-24Z
+    build: ./docker/minio  # RELEASE.2025-04-08T15-41-24Z
     container_name: s3lsm-minio
     command: server /data --console-address ":9001"
     environment:
@@ -19,7 +19,7 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
       interval: 3s
       timeout: 5s
       retries: 20

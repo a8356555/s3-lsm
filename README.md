@@ -1,9 +1,9 @@
 # s3-lsm — an object-storage-native LSM storage engine
 
-[![CI](https://img.shields.io/badge/CI-pytest%20%2B%20ruff-informational)](.github/workflows/ci.yml)
+[![CI](https://github.com/a8356555/s3-lsm/actions/workflows/ci.yml/badge.svg)](https://github.com/a8356555/s3-lsm/actions/workflows/ci.yml)
 [![phase](https://img.shields.io/badge/status-Phase%200--2%20done-brightgreen)](docs/phases/phase-2-plan.md)
 
-> **Proposition.** My 2025 [LSMTree](https://github.com/a8356555/LSMTree) assumed
+> **Proposition.** My 2025 LSM tree, a small local-disk exercise, assumed
 > a local disk. Hardware research says that assumption expired (NVMe latency
 > stalled, network got ~10× faster, S3 became the cheapest *and* most durable
 > tier). So v2 rebuilds the engine on object storage — and measures the price.
@@ -35,7 +35,7 @@
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned image)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 26 tests: unit + crash + concurrency
+./.venv/bin/pytest -q                       # 90 tests: unit + crash + concurrency
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ```
 
@@ -77,8 +77,7 @@ This is **not** a production database. Explicitly out of scope:
   (see [roadmap](docs/roadmap.md)).
 - **Columnar SSTable layout.** This repo's thesis is object-storage *physics*
   (commit protocol, request cost, immutable compaction), not scan performance;
-  the OLAP read-path story is carried by
-  [ColumnStore v1](https://github.com/a8356555/ColumnStore). SSTables are
+  the OLAP read path is out of scope. SSTables are
   row-block, by decision ([ADR-0001](docs/decisions/0001-sstable-layout.md)).
 - Never: distributed compaction, cross-key transactions, Iceberg wire
   compatibility, secondary indexes.

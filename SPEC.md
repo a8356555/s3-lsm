@@ -2,7 +2,7 @@
 
 > Status: not started
 > 預算：Phase 0 = 1 週末（spike）、Phase 1 = 1–2 週末、Phase 2 = 1–2 週末、Phase 3 = 1 週末
-> 前身：[LSMTree](https://github.com/a8356555/LSMTree)（寫路徑 v1）、[ColumnStore](https://github.com/a8356555/ColumnStore)（讀路徑 v1）——兩者假設本地磁碟
+> 前身：LSMTree（寫路徑 v1）、ColumnStore（讀路徑 v1）——兩者假設本地磁碟
 
 ## 命題（README 第一屏）
 
