@@ -1,5 +1,7 @@
 # Phase 2 Plan — read/write path completion (interface contracts + task list)
 
+> Status: implemented 2026-07-12 (`18ad43a`, `f9ced8f`, `cdb9122`). Kept as written before the build.
+
 > Layer ① of the two-layer protocol: freeze contracts + red-test plan before
 > implementing. Scope (SPEC.md Phase 2): tombstone/delete · compaction
 > (tiered + switchable leveled) · read path (per-SSTable bloom + zone-map +
@@ -227,16 +229,16 @@ No new runtime deps (bloom is stdlib `hashlib`). Versions unchanged from Phase 1
 
 ## 12. Task list (≤1 hr granularity)
 
-- [ ] T1 record.py + memtable delete/lookup
-- [ ] T2 bloom.py + test_bloom
-- [ ] T3 sstable v2 (flag + bloom + scan/items + counters)
-- [ ] T4 manifest levels/created_seq/obsolete + live_by_recency
-- [ ] T5 compaction.py (tiered/leveled/executor) + test_compaction
-- [ ] T6 engine delete/scan/maybe_compact/collect_garbage + counters
-- [ ] T7 wal.py + engine durability wiring + replay
-- [ ] T8 gc + crash-recovery-wal integration tests
-- [ ] T9 mutation self-checks (all mechanisms)
-- [ ] T10 ADR-0003/0004 finalize, FINDINGS, README/roadmap/PROGRESS, full suite + report
+- [x] T1 record.py + memtable delete/lookup
+- [x] T2 bloom.py + test_bloom
+- [x] T3 sstable v2 (flag + bloom + scan/items + counters)
+- [x] T4 manifest levels/created_seq/obsolete + live_by_recency
+- [x] T5 compaction.py (tiered/leveled/executor) + test_compaction
+- [x] T6 engine delete/scan/maybe_compact/collect_garbage + counters
+- [x] T7 wal.py + engine durability wiring + replay
+- [x] T8 gc + crash-recovery-wal integration tests
+- [x] T9 mutation self-checks (all mechanisms)
+- [x] T10 ADR-0003/0004 finalize, FINDINGS, README/roadmap/PROGRESS, full suite + report
 
 ## 13. Open decisions surfaced to ADRs (conservative default chosen, flagged)
 
@@ -244,4 +246,4 @@ No new runtime deps (bloom is stdlib `hashlib`). Versions unchanged from Phase 1
   path; input objects retire to `obsolete`, deleted after a grace ≥ max reader
   lifetime. Tombstone-drop-only-on-full-compaction is the conservative safe rule.
 - **ADR-0004** WAL: batched WAL object (chosen provisional) vs defer-ack vs local
-  buffer. The batch window is the durability/latency knob measured in Phase 3.
+  buffer. The batch window is the durability/latency knob; its cost was not measured.

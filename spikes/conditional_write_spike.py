@@ -14,8 +14,7 @@ What it validates (see SPEC.md Phase 0):
 
 IMPORTANT CAVEAT baked into the interpretation: this runs against MinIO on
 loopback. Absolute latencies are a LOWER BOUND / mechanism check, NOT a
-prediction of real S3 (research puts S3 metadata p50 ~10ms). Real-S3
-measurement is deferred to a human operator under the $10 cost cap.
+prediction of real S3. Real S3 was never measured.
 
 Usage:
     python spikes/conditional_write_spike.py --iters 1000 --writers 8 --rounds 20

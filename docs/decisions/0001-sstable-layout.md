@@ -23,7 +23,7 @@ LSMTree (write path) is row-oriented; ColumnStore (read path) is columnar.
 **B. Columnar (PAX / Parquet-like) within the object**
 - Values decomposed into column chunks with their own zone maps / encodings.
 - Pros: projection + predicate pushdown, better compression, aligns with the
-  ColumnStore read-path thesis and with what S3-native analytical engines do.
+  ColumnStore read-path thesis.
 - Cons: much more machinery (schema, encodings, chunk index); overkill for a
   point-`get` walking skeleton; premature before we can measure a scan workload.
 
@@ -49,4 +49,4 @@ not scan performance; the OLAP read-path story is carried by ColumnStore v1.
 Declaring columnar a non-goal is itself a scope-discipline demonstration, which
 is a portfolio deliverable in its own right.
 
-`TODO(Alan): 發布前用自己的話改寫本段`
+`TODO(Alan)`: rewrite this section in your own words.

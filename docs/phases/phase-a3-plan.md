@@ -1,6 +1,8 @@
 # Phase A3 — Crash-Consistency Property Testing
 
-> Spike goal (from `docs/portfolio/06-future-spikes-specs.md §A3`): Phase 1 tested a
+> Status: implemented 2026-07-13 (`b50e1fd`, `74bae37`).
+>
+> Spike goal: Phase 1 tested a
 > handful of crash cases with real SIGKILL. This spike **proves the recovery
 > invariants hold at _every_ IO-op boundary** by exhaustively injecting a
 > deterministic crash before each store operation and re-checking four invariants
@@ -129,13 +131,13 @@ crash path can reach — reported as characterizations for Alan, not force-fitte
 5. Green the property scan (durability="none")
 6. WAL-mode scan (durability="batched_wal", lower-bound durability oracle)
 7. M1 teeth test red-proof (paste output), M0 characterization, M2 stretch
-8. FINDINGS skeleton (numbers from real runs; interpretation `TODO(Alan)`)
+8. FINDINGS 9–10 (results from real runs)
 
 ## DoD
 
 - `N ops × M workloads` full scan green + report of any real bug found (red, halt, no self-fix).
 - M1 mutation proven to make the scan red (pasted output); reverted → all green.
-- FINDINGS interpretation + any ADR decision left `TODO(Alan)`.
+- FINDINGS 9–10 written; the author's interpretation is still open there.
 
 ## Non-goals
 
@@ -144,5 +146,3 @@ crash path can reach — reported as characterizations for Alan, not force-fitte
 - Real-S3 / MinIO in the scan (the existing SIGKILL tests validate the seam on a
   real backend; this spike validates the _protocol_ on a faithful in-memory model).
 - Fixing any SUT bug the scan finds — record minimal repro + violated invariant, halt for adjudication.
-</content>
-</invoke>

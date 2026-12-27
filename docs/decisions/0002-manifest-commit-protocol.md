@@ -17,8 +17,7 @@ must win and the loser must rebase. Backed by the spike numbers
   `PUT CURRENT` with `If-Match=<etag>` (or `If-None-Match:*` to bootstrap).
 - Read: `GET CURRENT` → `GET manifest_key`.
 - Pros: uses both spike primitives; a losing commit leaves a harmless **orphan**
-  manifest object (never a corrupting overwrite, because keys are unique); maps
-  cleanly to the Iceberg catalog-pointer model.
+  manifest object (never a corrupting overwrite, because keys are unique).
 - Cons: read costs two round-trips (pointer + manifest) unless the pointer is
   cached; needs orphan cleanup (ADR-0003).
 
@@ -34,8 +33,7 @@ must win and the loser must rebase. Backed by the spike numbers
 ## Leaning
 
 Option A. It exercises both CAS primitives, keeps corruption impossible by
-construction (unique keys), avoids LIST on the read path, and is the honest
-analogue of a real table-format catalog pointer. Its costs (double read,
+construction (unique keys), and avoids LIST on the read path. Its costs (double read,
 orphans) are exactly the trade-offs the repo wants to measure, not hidden ones.
 
 ## Reversal conditions
@@ -61,11 +59,8 @@ swapped with `If-Match` (`If-None-Match:*` to bootstrap).** Rationale:
   the monotonic-seq alternative needs a LIST / forward-probe to find "current".
 - **(b) Immutable manifests.** Being content-addressable-ish and never mutated,
   they are safely cacheable and give natural history / time-travel for free.
-- **(c) Convergent production pattern.** The same shape appears in Iceberg's
-  catalog pointer swap and SlateDB's manifest CAS — this is the industry answer,
-  not a bespoke one.
-- **(d) Measured retry cost is controllable.** The Phase 0 spike shows a rejected
+- **(c) Measured retry cost is controllable.** The Phase 0 spike shows a rejected
   CAS (412) is *cheaper* than a successful one, so pointer-CAS retry under
   contention has a bounded, measured cost rather than an unknown one.
 
-`TODO(Alan): 發布前用自己的話改寫本段`
+`TODO(Alan)`: rewrite this section in your own words.

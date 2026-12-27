@@ -1,8 +1,8 @@
 """Batched write-ahead log on object storage (ADR-0004).
 
 Per-write objects are ruinously expensive on S3 (request price + latency), so a
-WAL here is a *batch* of mutations written as one immutable object. This is the
-Turbopuffer-style trade-off: durability granularity = the batch window.
+WAL here is a *batch* of mutations written as one immutable object. The
+trade-off: durability granularity = the batch window.
 
 Lifecycle (opt-in via ``EngineConfig.durability == "batched_wal"``):
 - ``put``/``delete`` append to the current batch; a full batch (``wal_batch_size``

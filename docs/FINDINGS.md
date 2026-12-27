@@ -1,15 +1,11 @@
 # FINDINGS — s3-lsm
 
-> **How to read this file:** the agent fills in *raw numbers, tables, and the
-> experimental setup*. Every **interpretation** — what a number *means*, why it
-> is surprising, and which production system it explains — is marked
-> `TODO(Alan)` and must be written by Alan by hand (portfolio iron rule: the
-> defence comes from writing the interpretation yourself). Each finding must, per
-> the overview surprise rule, name a production system it explains or challenges.
-
-> Status after Phase 0 + Phase 1: raw data below is **local MinIO only**. No
-> real-S3 numbers yet (deferred to a $10 human-run). Treat all latencies as a
-> lower bound / mechanism check, not a prediction of S3.
+> **How to read this file:** each finding records the setup and the raw result.
+> Lines marked `TODO(Alan)` are the author's own interpretation, not written yet.
+>
+> Findings 1–4 were measured on **local MinIO**. The crash scan (9–10) and the
+> branching results (A2) use an in-memory model of S3. Nothing here was measured on
+> real S3; see [Limitations](#limitations).
 
 ---
 
@@ -20,12 +16,6 @@
   (If-None-Match fresh→200, existing→412; If-Match correct→200, stale→412;
   losing write did not mutate the object).
 - botocore `1.35.99` exposes `IfNoneMatch`/`IfMatch` as native params.
-
-**Surprise class:** ☐ counter-intuitive number ☐ unmeasured trade-off
-☑ "explains why system X is designed that way"
-
-**Production-system hook (fill in):**
-`TODO(Alan): connect to Iceberg snapshot commit / S3 Tables pushing CAS into the storage layer / "why nobody built a DB on S3 before 2024 CAS primitives". Your words.`
 
 **Interpretation:** `TODO(Alan)`
 
@@ -42,14 +32,11 @@
 | CAS success (If-None-Match) | 9.70 | 13.45 | 26.24 | 99.82 | 123.74 |
 | CAS conflict (→412) | 6.85 | 9.39 | 20.28 | 42.20 | 89.97 |
 
-Observations (facts only): a successful CAS ≈ a plain PUT; a *rejected* CAS is
-cheaper than a successful one (412 short-circuits before a durable body write);
-GET ≈ half of PUT at every percentile.
+Observations: a successful CAS costs about the same as a plain PUT (9.70 vs
+10.72 ms p50); a rejected CAS is cheaper than a successful one (6.85 ms p50); GET
+takes 41–44% of the PUT time from p50 to p99.9.
 
-**Production-system hook (fill in):**
-`TODO(Alan): the ~10ms metadata floor and its relation to Turbopuffer's documented ~10ms consistent-read floor. Note our loopback p50 ≈ real-S3 p50 is a coincidence; the divergence you EXPECT on real S3 is the interesting bit.`
-
-**Interpretation + the real-S3 re-run you still owe:** `TODO(Alan)`
+**Interpretation:** `TODO(Alan)`
 
 ---
 
@@ -70,12 +57,7 @@ these as product commit-throughput numbers.
   16–29); time for all 8 to serialize through the one pointer: p50 = 346.9 ms,
   p99 = 719.9 ms.
 
-**Surprise class:** ☑ unmeasured trade-off curve (commit throughput vs writer count)
-
-**Production-system hook (fill in):**
-`TODO(Alan): the single-writer commit bottleneck → Turbopuffer's ~200ms commit vs 20ms, Iceberg single-writer snapshot commit. What does 2.6x amplification at 8 writers imply for a real workload? Extrapolate honestly to real-S3 RTT.`
-
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** `TODO(Alan)` (what the 2.61× means for a real workload)
 
 ---
 
@@ -88,50 +70,32 @@ after-sstable-put seam):
   after the PUT) but is **not** referenced by CURRENT (seq stays at the baseline);
 - a fresh Engine reads the committed baseline; the un-committed batch is absent.
 
-**Production-system hook (fill in):**
-`TODO(Alan): "un-referenced object = does not exist" as the recovery invariant, and how the absence of a WAL (ADR-0004) makes the un-committed batch a real data-loss window. Which systems accept this window and which don't?`
+- with the default `durability="none"` (`src/s3lsm/config.py`), everything not yet
+  committed is lost in a crash; `batched_wal` recovers batches already written to the
+  log (Finding 7).
 
 **Interpretation:** `TODO(Alan)`
 
 ---
 
-## Phase 2 — mechanisms now in place (numbers are Phase 3)
+## Phase 2 — mechanisms tested, not benchmarked
 
-Phase 2 built the read/write-path machinery; it is **correctness- and
-mechanism-tested** (observable counters + mutation self-checks) but **not yet
-benchmarked**. Each item below is a Phase 3 measurement slot — raw numbers and
-the production-system hook are `TODO(Alan)`; do not cite any figure until the
-Phase 3 (and real-S3) runs exist.
-
-### Finding 5 — bloom + zone-map read pruning
-Mechanism confirmed: an in-range **absent** key is answered without reading any
-block (`last_bloom_skipped`, `last_blocks_scanned==0`); a narrow scan opens only
-overlapping SSTables (`last_scan_sstables_opened`).
-`TODO(Alan)`: measure I/O (GET count / bytes) saved vs a no-bloom baseline; hook
-to how object-storage engines trade a bloom read for avoided block GETs.
-
-### Finding 6 — tiered vs leveled compaction amplification
-Both strategies implemented and switchable. `CompactionStats(inputs_read,
-entries_in, entries_out, tombstones_dropped)` is emitted per job.
-`TODO(Alan)`: the write/read-amplification curve, tiered vs leveled, **on object
-storage vs local LSMTree v1** — which v1 conclusions flip and why (SPEC.md Phase 3 #4).
-
-### Finding 7 — WAL durability window vs commit cost
-Batched WAL recovers the exact batch Phase 1 loses at the commit seam
-(`test_crash_recovery_wal.py`). Durability window = `wal_batch_size` ops.
-`TODO(Alan)`: the `$/1M writes vs batch size vs durability window` curve — the
-Turbopuffer/WarpStream/AutoMQ trade-off made concrete (SPEC.md Phase 3 #3, ADR-0004).
-
-Data point (verifier hardening): the WAL resurrection risk was reachable only by
-manually planting a stale WAL object; the fix replaced an *implicit* ordering
-contract with an *explicit* `flushed_wal_seq` guard (mutation-tested).
-`TODO(Alan)`: the interview-grade version of "implicit-contract-becomes-explicit-
-invariant" — which real object-storage WAL designs carry this same guard, and
-where an implicit contract would have bitten in production.
-
-### Finding 8 — delayed deletion cost
-Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003).
-`TODO(Alan)`: transient storage overhead of the grace window vs GC frequency.
+- **Finding 5 — read pruning.** A key inside an SSTable's range but absent from it is
+  answered without scanning a block (`last_bloom_skipped`, `last_blocks_scanned == 0`),
+  and a narrow scan opens only overlapping SSTables (`last_scan_sstables_opened`).
+  The engine downloads a whole SSTable object before checking its bloom filter
+  (`Engine._reader_for`, `src/s3lsm/engine.py`), so the bloom filter saves block
+  scans, not requests or bytes. Only the key-range check in the manifest avoids a GET.
+- **Finding 6 — compaction.** Tiered and leveled strategies are both implemented and
+  switchable. Each job reports `CompactionStats(inputs_read, entries_in, entries_out,
+  tombstones_dropped)` (`src/s3lsm/compaction.py`).
+- **Finding 7 — write-ahead log.** The batched WAL recovers the batch that is lost
+  without it (`test_crash_recovery_wal.py`). A batch closes after `wal_batch_size`
+  operations; there is no time limit. Replay also skips any WAL object at or below the
+  manifest's `flushed_wal_seq`, so a stale object cannot bring back old data
+  (`test_wal.py`). **Interpretation:** `TODO(Alan)`
+- **Finding 8 — delayed deletion.** Compaction inputs stay in the bucket until
+  `collect_garbage` runs after a grace window, 1 hour by default (ADR-0003).
 
 ## Phase A3 — crash consistency proven at every IO-op boundary
 
@@ -148,7 +112,7 @@ Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003)
 
 ### Finding 9 — recovery invariants hold at 100% of IO-op crash boundaries
 
-**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 16 passed):
+**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 20 passed):
 
 | workload | steps | none: ops / crash-points / violations | wal: ops / crash-points / violations |
 |---|---|---|---|
@@ -157,18 +121,24 @@ Compaction inputs survive until `collect_garbage` past a grace window (ADR-0003)
 | interleaved_put_delete | 8 | 10 / 11 / 0 | 27 / 28 / 0 |
 | overwrite_same_key | 7 | 25 / 26 / 0 | 37 / 38 / 0 |
 | flushes_trigger_compaction | 10 | 38 / 39 / 0 | 53 / 54 / 0 |
-| compact_then_gc | 8 | 31 / 32 / 0 | 43 / 44 / 0 |
-| **named total** | | **130 crash points, 0 violations** | **206 crash points, 0 violations** |
+| compact_then_gc | 8 | 34 / 35 / 0 | 46 / 47 / 0 |
+| resurrection_bait | 12 | 43 / 44 / 0 | 61 / 62 / 0 |
+| **named total** | | **177 crash points, 0 violations** | **271 crash points, 0 violations** |
+
+Each count includes one run without a crash, so the 448 points are 434 crashes plus
+14 runs without a crash. Re-counted on 2026-12-27 at commit `e7408f0`, after branching
+added reads to GC.
 
 Plus hypothesis-generated `put/delete/flush/compact` mixes (40 examples, each
 exhaustively crash-scanned) — 0 violations. The four invariants: ① committed data
 present, ② uncommitted data invisible, ③ no tombstone resurrection, ④ manifest
 self-consistent (CURRENT → manifest → every live SSTable resolves).
 
-`TODO(Alan)`: interpretation — which production system does this exercise
-explain (e.g. why the RocksDB/LevelDB MANIFEST is written-then-pointer-swapped;
-why object-store engines put the atomic commit at a single CAS pointer)? What is
-the honest scope limit (in-memory model vs real S3 durability)?
+Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`) with
+one writer. It checks the order of operations in the protocol, not the durability of
+real S3.
+
+**Interpretation:** `TODO(Alan)`
 
 ### Finding 10 — every invariant has a mutation that proves it is load-bearing
 
@@ -206,18 +176,15 @@ Each of the four invariants is backed by a mutation the scan **actually catches*
   crash-atomicity — proven by `test_concurrent_commit.py` (blind PUT → lost update;
   independent verifier measured seq=1 vs 4 with 4 writers).
 
-`TODO(Alan)`: framing for the writeup — three of four invariants (I1/I4/I3) have a
-crash-path mutation; I2 and the CAS mutation (M0) are provably out of reach of a
-single-threaded crash oracle. The lesson: crash consistency and concurrency
-consistency need **different** oracles, and an invariant can be real yet
-unreachable by a given fault model. (No ADR change; the commit protocol is unchanged.)
+Three of the four invariants (I1, I3, I4) have a mutation on the crash path. I2 and
+the CAS mutation (M0) cannot be reached by a single-threaded crash scan.
+
+**Interpretation:** `TODO(Alan)`
 
 ## A2 — Time-travel / branching: the immutable-manifest "free lunch" and its one bill
 
-> Spike: `docs/phases/phase-a2-plan.md`; decisions: ADR-0005. All numbers below
-> are from the in-memory S3-faithful model (`tests/test_branching.py`), the same
-> faithful-model argument A3 makes; MinIO integration is env-gated (a `node`
-> process holds :9000 in this box, so the 18 MinIO tests are deselected, not run).
+> Plan: `docs/phases/phase-a2-plan.md`; decisions: ADR-0005. All results below come
+> from the in-memory S3 model (`tests/test_branching.py`). Branching has no MinIO test.
 
 ### F-A2-1 — A branch is one small PUT; isolation is *inherited*, not enforced.
 
@@ -230,8 +197,7 @@ a *consequence* of pointer independence + immutability — the write path gained
 A3 crash suite (20) and the full non-integration suite are byte-for-byte unaffected
 (66 → 72 = the 6 new tests; `20 passed` crash suite unchanged).
 
-`TODO(Alan)`: the interpretation — *which production system this explains* (Neon's
-"branch is a pointer at an LSN"; Dolt/git-for-data). One paragraph, hand-written.
+**Interpretation:** `TODO(Alan)`
 
 ### F-A2-2 — The bill lands entirely on GC, and it is ~10 lines.
 
@@ -264,9 +230,7 @@ is the specific hazard the spec's named mutation ("GC ignores branch references"
 targets; `test_MUTATION_gc_ignoring_branches_deletes_live_sstable` asserts it as a
 positive teeth test too.
 
-`TODO(Alan)`: the interpretation — this is why a shared-storage brancher (Neon,
-LakeFS) needs a *retention model*, not just a delete-when-obsolete sweeper. Tie to
-ADR-0005 Decision 2 (Option A default vs a bounded retention horizon).
+**Interpretation:** `TODO(Alan)`
 
 ### F-A2-4 — PITR is a forward commit of an old manifest's content (history kept).
 
@@ -275,14 +239,26 @@ ADR-0005 Decision 2 (Option A default vs a bounded retention horizon).
 (`snapshots()`), rather than a destructive pointer rewind
 (`test_pitr_reads_historical_value_after_restore`, green). **Known limit** (ADR-0005
 Consequences): under the Option-A GC default, restore reaches a snapshot only while
-its SSTables survive GC — deep PITR *past a compaction* needs a retention horizon.
-`TODO(Alan)`: is a PITR horizon in scope for a later phase, and what window?
+its SSTables survive GC. There is no retention horizon (a setting that keeps old
+snapshots restorable for a fixed time).
 
-## Deferred to later phases (data not yet collected)
+## Limitations
 
-- `$/1M writes vs flush batch size` **hero curve** (Phase 3) — the README artifact.
-- MinIO vs **real S3** commit-latency distribution (needs the $10 human run).
+What was **not** done, in one place:
 
-## Retrospective (write at the end of each phase)
+- **No real-S3 run.** All latencies are from MinIO on the same machine. MinIO and AWS
+  S3 were not compared.
+- **No cost figures.** The planned curve of cost per million writes against flush
+  batch size was not measured.
+- **No engine benchmarks.** Not measured: read and write amplification of tiered vs
+  leveled compaction, I/O saved by pruning, storage held by the GC grace window, and a
+  comparison with the earlier local-disk LSM tree.
+- **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
+  the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
+  together with branches or restore is not tested.
+- **Orphans are not cleaned up.** GC deletes only the compaction inputs listed as
+  obsolete. Objects left by a crash or a lost commit race stay in the bucket.
 
-`TODO(Alan): "if I redid this, I'd change ___". One entry per phase.`
+## Retrospective
+
+`TODO(Alan)`: "If I redid this, I would change ___."

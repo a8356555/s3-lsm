@@ -6,8 +6,7 @@
 
 ## Question this spike answers
 
-Can we build an object-storage-native atomic manifest commit (the essence of the
-Iceberg snapshot mechanism) on top of S3 `PUT If-None-Match` / `PUT If-Match`?
+Can we build an object-storage-native atomic manifest commit on top of S3 `PUT If-None-Match` / `PUT If-Match`?
 Concretely (SPEC.md Phase 0):
 
 1. Do the CAS preconditions behave per the S3 contract **on the MinIO version we run**?
@@ -26,10 +25,7 @@ Concretely (SPEC.md Phase 0):
 
 > **Load-bearing caveat:** everything below runs against MinIO on loopback.
 > Absolute latencies are a **lower bound / mechanism check**, not a prediction of
-> real S3 (background research puts S3 metadata p50 ≈ 10 ms, i.e. our loopback
-> p50 and real-S3 p50 happen to be similar by coincidence, but the tail and the
-> commit-serialization cost will diverge). Real-S3 measurement is deferred to a
-> human operator under the $10 cost cap (SPEC.md).
+> real S3. Real S3 was never measured (see [FINDINGS, Limitations](FINDINGS.md#limitations)).
 
 ## A. Capability probe — does MinIO honour the CAS contract?
 
@@ -57,11 +53,10 @@ enough. botocore `1.35.99` exposes `IfNoneMatch` / `IfMatch` as native
 | CAS success (`If-None-Match` fresh key) | 9.70 | 13.45 | 26.24 | 99.82 | 123.74 | 10.93 |
 | CAS conflict (`If-None-Match` existing → 412) | 6.85 | 9.39 | 20.28 | 42.20 | 89.97 | 7.78 |
 
-Raw observations (no interpretation — that is Alan's, see FINDINGS.md):
+Raw observations:
 - A **successful** CAS PUT costs about the same as a plain PUT (9.7 vs 10.7 p50).
-- A **rejected** CAS costs less than a successful one (6.9 vs 9.7 p50) — a 412
-  short-circuits before the object body is durably written.
-- GET is roughly half the cost of PUT at every percentile.
+- A **rejected** CAS costs less than a successful one (6.9 vs 9.7 p50).
+- GET takes 41–44% of the PUT time from p50 to p99.9.
 
 ## C. Concurrency race — the atomic-commit invariant
 
@@ -107,14 +102,12 @@ Rationale for the recommendation:
 - The concurrency cost (single-writer commit serialization, 2.6× attempt
   amplification at 8 writers) is a **known, expected** property of optimistic
   single-pointer commit, not a blocker — it is precisely the trade-off the repo
-  exists to measure and maps to real systems (Turbopuffer's ~200 ms commit,
-  Iceberg's single-writer snapshot commit).
+  exists to measure.
 
 Open risks to carry into Phase 1 (do not block GO, but track):
 - Loopback ≠ real S3. The commit-serialization cost will look very different at
   S3's real RTT; the $10 real-S3 run is required before any FINDINGS claim.
-- MinIO's CAS conformance ≠ AWS S3's. AWS documents `If-None-Match` GA (2024) and
-  `If-Match` on PutObject; behaviour parity must be re-confirmed on real S3.
+- MinIO's CAS conformance ≠ AWS S3's. Behaviour parity must be confirmed on real S3.
 - 8-writer amplification is modest; behaviour at higher writer counts / hotter
   contention is unmeasured and may motivate a batched/serialized commit design
   (this feeds the WAL/durability ADR in Phase 2).
@@ -125,6 +118,9 @@ Condition (binding on Phase 2): before any Phase 2 conclusion is finalised, the
 CAS parity and latency distribution MUST be re-verified on real S3 under the $10
 budget. All loopback numbers in this repo are cited strictly as a lower bound
 until that run exists.
+
+**Status 2026-12-27:** this condition was not met. Phase 2 was built and no real-S3 run
+was made, so its results hold for MinIO and the in-memory model only.
 
 ## Reproduce
 

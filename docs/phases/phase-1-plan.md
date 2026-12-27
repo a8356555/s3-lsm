@@ -1,6 +1,8 @@
 # Phase 1 Plan — Walking Skeleton (interface contracts + task list)
 
-> Layer ① of the two-layer execution protocol (overview §兩層執行協定): this
+> Status: implemented 2026-07-11 (`57c898c`). Kept as written before the build.
+
+> Layer ① of the two-layer execution protocol: this
 > document freezes the interface contracts, file formats, and task list BEFORE
 > any implementation. Layer ② turns the red tests green without touching them.
 >
@@ -237,16 +239,16 @@ current manifest, first hit wins. Returns `bytes` or `None`.
 
 ## 6. Task list (≤1 hr granularity)
 
-- [ ] T1. `errors.py` + `config.py`
-- [ ] T2. `store.py` `ObjectStore` (put / put_if_absent / put_if_match / get / try_get_with_etag / exists / list_keys)
-- [ ] T3. `memtable.py`
-- [ ] T4. `sstable.py` encode + `SSTableReader` (zone-map prune)
-- [ ] T5. `manifest.py` `Manifest` + `ManifestStore.commit` CAS loop (+ attempt counter)
-- [ ] T6. `engine.py` put/get/flush + crash seam
-- [ ] T7. red tests for T1–T6 (unit) → green
-- [ ] T8. `test_crash_recovery.py` + `_crash_child.py` (real SIGKILL)
-- [ ] T9. `test_concurrent_commit.py` (barrier, lost-update + retry assertions)
-- [ ] T10. README quickstart (≤5 lines) + CI workflow (lint + pytest against MinIO service)
+- [x] T1. `errors.py` + `config.py`
+- [x] T2. `store.py` `ObjectStore` (put / put_if_absent / put_if_match / get / try_get_with_etag / exists / list_keys)
+- [x] T3. `memtable.py`
+- [x] T4. `sstable.py` encode + `SSTableReader` (zone-map prune)
+- [x] T5. `manifest.py` `Manifest` + `ManifestStore.commit` CAS loop (+ attempt counter)
+- [x] T6. `engine.py` put/get/flush + crash seam
+- [x] T7. red tests for T1–T6 (unit) → green
+- [x] T8. `test_crash_recovery.py` + `_crash_child.py` (real SIGKILL)
+- [x] T9. `test_concurrent_commit.py` (barrier, lost-update + retry assertions)
+- [x] T10. README quickstart (≤5 lines) + CI workflow (lint + pytest against MinIO service)
 
 ## 7. Open decisions surfaced to ADRs (conservative default chosen, flagged)
 

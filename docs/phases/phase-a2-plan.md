@@ -1,12 +1,14 @@
 # Phase A2 — Time-travel / branching (immutable-manifest "free lunch")
 
-> Spike goal (from `docs/portfolio/06-future-spikes-specs.md §A2`): prove that
-> immutable manifests + a mutable `CURRENT` pointer already give Neon-style
+> Status: implemented 2026-07-14 (`e118039`).
+>
+> Spike goal: prove that
+> immutable manifests + a mutable `CURRENT` pointer already give
 > branch / PITR "almost free", and that the one real cost — GC over a reference
 > **DAG** instead of a single manifest — is a small, additive guard, not a rewrite.
 >
 > Branch semantics and the GC reference model are decided in **ADR-0005**
-> (proposal; `TODO(Alan)` on both decision lines). This plan implements ADR-0005's
+> (implemented as defaults, not yet confirmed by the author). This plan implements ADR-0005's
 > leanings (redirect branches + protect-all-branch-heads GC).
 
 ## Thesis
@@ -122,7 +124,7 @@ port-9000/MinIO integration path is environment-gated and unchanged by A2).
 7. Green the branch suite; **re-run A3 crash suite + full non-integration suite —
    MUST be unchanged**
 8. Mutation self-check: GC ignores branch refs → mis-delete test goes red (paste output)
-9. FINDINGS-A2 skeleton (numbers from real runs; interpretation `TODO(Alan)`)
+9. FINDINGS A2 section (results from real runs)
 
 ## Mandated tests (red first)
 
@@ -141,13 +143,13 @@ port-9000/MinIO integration path is environment-gated and unchanged by A2).
   suite unchanged (paste both before/after counts).
 - GC-ignores-branches mutation proven to make a test red (pasted output); reverted → green.
 - Actual GC/compaction-critical diff LOC pasted; confirm ≤ 200 (kill clause).
-- FINDINGS-A2 interpretation + ADR-0005 decision lines left `TODO(Alan)`.
+- FINDINGS A2 results and ADR-0005 written; the author's rationale is still open there.
 
 ## Non-goals
 
 - Real-S3 / MinIO branch runs (env-gated; the property lives on the faithful
   in-memory model, exactly as A3 argued).
 - PITR retention horizon / deep time-travel past a swept compaction (ADR-0005
-  Decision 2 Option B; `TODO(Alan)`).
+  Decision 2 Option B). Not built.
 - Per-branch WAL streams (`durability="batched_wal"` × branch) — flagged, not built.
 - Concurrent cross-branch GC races (single-writer per branch assumed, as elsewhere).

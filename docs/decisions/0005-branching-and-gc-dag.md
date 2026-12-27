@@ -1,13 +1,12 @@
 # ADR-0005: Time-travel / branching — branch semantics & GC over the reference DAG
 
 > Status: **PROPOSAL — awaiting Alan's decision** (default implemented in Phase A2; Alan ratifies below)
-> Date: 2026-07-14 · Relates to: `docs/portfolio/06-future-spikes-specs.md §A2`,
-> ADR-0002 (manifest commit protocol), ADR-0003 (orphan/obsolete cleanup)
+> Date: 2026-07-14 · Relates to: ADR-0002 (manifest commit protocol), ADR-0003 (orphan/obsolete cleanup)
 
 ## Thesis under test
 
 > "Immutable manifests + immutable SSTables + a mutable `CURRENT` pointer already
-> give us Neon-style branch / point-in-time-restore for *almost free* — a branch is
+> give us branch / point-in-time-restore for *almost free* — a branch is
 > just another pointer, and diverging branches share physical objects until they
 > write. The one place it is *not* free is GC: 'is this object still referenced?'
 > stops being a single-manifest question and becomes a walk over every branch."
@@ -22,7 +21,7 @@ semantics** (how a branch relates to its base) and **(2) the GC reference model*
 
 ### Options
 
-**A. Redirect / pointer-fork (git-style, Neon-style).** A branch `b` is a second
+**A. Redirect / pointer-fork (git-style).** A branch `b` is a second
 mutable pointer `CURRENT-b` initialised to the *same manifest object* the source
 snapshot points at. Because manifests and SSTables are immutable, both branches
 read the identical physical objects until one of them commits; a write on `b`
@@ -70,8 +69,9 @@ destructive pointer-rewind.
 - Branch namespaces must be hard-isolated (multi-tenant, security) → move to B/C.
 - Retention/GC over shared objects proves too subtle in production → C.
 
-### `TODO(Alan)` — Decision 1 rationale:
-_(one line — redirect vs COW; ratify or override the leaning above)_
+### Decision 1 rationale
+
+`TODO(Alan)`: one line; confirm or override the leaning above.
 
 ---
 
@@ -103,8 +103,8 @@ closure of SSTable keys over *every* manifest reachable by walking
 - Pros: any historical snapshot is always restorable; strongest PITR.
 - Cons: compaction inputs are named by the *pre-compaction* manifest, which lives
   forever in the parent chain ⇒ GC can essentially **never reclaim** compaction
-  inputs. Storage grows monotonically. Neon solves this with a **retention
-  horizon** (PITR window); without one, Option B = "never GC anything historical".
+  inputs. Storage grows monotonically. A **retention
+  horizon** (PITR window) would bound this; without one, Option B = "never GC anything historical".
 
 **C. Explicit reference counting per object.** Maintain a refcount object per
 SSTable, inc on manifest reference, dec on obsolete; delete at zero.
@@ -120,8 +120,8 @@ SSTable, inc on manifest reference, dec on obsolete; delete at zero.
 A is the minimal change that makes *branch isolation* correct (the mandated killer
 property), it leaves the commit/compaction protocol untouched, and it makes the
 cost of "deep time-travel past a compaction" explicit rather than silently
-unbounded. A production system picks a horizon (e.g. "restorable for 7 days") and
-GC protects `heads ∪ (snapshots newer than horizon)` — a bounded version of B that
+unbounded. With a horizon (e.g. "restorable for 7 days"), GC would
+protect `heads ∪ (snapshots newer than horizon)` — a bounded version of B that
 is a strict superset of A. That horizon is a product decision, not a spike one.
 
 ### Estimated blast radius (kill-clause check, spec §A2: >200 LOC rewrite of
@@ -150,20 +150,21 @@ backlog per the spec. (Total src addition ~140 LOC, mostly additive plumbing.)
 - GC scan cost over many branches shows up in FINDINGS → move to C (refcounts).
 - Branch count grows unbounded in practice → enforce a horizon / branch TTL.
 
-### `TODO(Alan)` — Decision 2 rationale + retention horizon:
-_(one line — ratify "protect all branch heads" default; state whether a PITR
-retention horizon is in-scope for a later phase, and its target window)_
+### Decision 2 rationale
+
+`TODO(Alan)`: one line; confirm or override "protect all branch heads", and say whether
+a retention horizon is needed. None is built today.
 
 ---
 
-## Consequences / known limitations (for FINDINGS interpretation, `TODO(Alan)`)
+## Consequences / known limitations
 
 - **PITR depth**: under Option A, `restore` to a snapshot whose SSTables a
   compaction has retired and GC has swept will fail — restorable window = "until GC
-  crosses that snapshot's objects". Quantify in FINDINGS.
+  crosses that snapshot's objects". Not measured.
 - **WAL × branch**: branch/restore is specified & tested under `durability="none"`.
-  WAL replay keys off `flushed_wal_seq`; restore keeps it monotonic
-  (never rewinds it) so no resurrection, but per-branch WAL streams are **out of
-  scope** for A2 — flagged `TODO(Alan)`.
+  WAL replay keys off `flushed_wal_seq`, and restore takes the target snapshot's
+  value (`Manifest.with_restored`, `src/s3lsm/manifest.py`), so it can move back.
+  Per-branch WAL streams are not built, and WAL with restore is not tested.
 - **Branch of a branch**: falls out of Option A (a branch's head is just a manifest
   key); tested lightly, not exhaustively.

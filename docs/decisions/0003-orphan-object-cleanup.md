@@ -22,7 +22,6 @@ Option A (delayed GC by grace window) is what the code now does:
   (delete immediately) remains available but emits an explicit warning, because a
   zero default is a footgun: a second engine holding a pre-compaction manifest
   would get `NotFound` the instant the writer GCs. Single-writer use is unaffected.
-  `TODO(Alan): confirm 1h is the right default for the target deployment.`
 
 ## Context
 
@@ -59,9 +58,9 @@ in the retention set references them.
 
 ## Leaning
 
-Option A (delayed GC by age) as the Phase 2 default — it is the standard
-object-store answer and the safest against the "reader holds an old manifest"
-hazard. Grace window = a config knob, measured in FINDINGS.
+Option A (delayed GC by age) as the Phase 2 default — it is the safest against the "reader holds an old manifest"
+hazard. The grace window is an argument of `collect_garbage`; its storage
+cost was not measured. Objects orphaned by lost commits are not swept.
 
 ## Reversal conditions
 
@@ -70,4 +69,4 @@ hazard. Grace window = a config knob, measured in FINDINGS.
 
 ## Decision
 
-`TODO(Alan): review at Phase 2 start. One-line rationale:`
+`TODO(Alan)`: one-line rationale, including whether 1 hour is the right default.

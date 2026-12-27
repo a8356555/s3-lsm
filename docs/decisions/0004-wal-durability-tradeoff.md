@@ -14,10 +14,9 @@ Option A (batched WAL object) is now implemented, **opt-in** via
   reads it; no live reader holds it (contrast ADR-0003's delayed SSTable deletion).
 - **Demonstrated win:** `test_crash_recovery_wal.py` SIGKILLs at the exact seam
   where Phase 1 loses the batch (SSTable written, manifest not committed) and
-  shows the batch is **recovered** from the WAL. The durability window is exactly
-  `wal_batch_size` ops — the knob Phase 3 will price against latency.
-- This does not yet implement Options B (defer-ack) or C (local buffer); the
-  Phase 3 cost/latency curve is what should choose the final point.
+  shows the batch is **recovered** from the WAL. The durability window is
+  `wal_batch_size` ops; its cost and latency were not measured.
+- Options B (defer-ack) and C (local buffer) are not implemented.
 
 **Resurrection guard (verifier hardening 2026-07-12):** replay could, in
 principle, resurrect superseded data if a stale WAL object (one already made
@@ -34,8 +33,8 @@ skip resurrects a planted stale value (`test_wal.py`).
 
 On local disk, an LSM writes each mutation to a WAL before acking, for
 crash-durability of un-flushed writes. On object storage, "one object per write"
-is fatally expensive: at S3 PUT pricing (~$0.005 / 1k requests) and ~10 ms
-metadata latency, per-write objects blow up both cost and per-write latency.
+means one paid PUT request and one network round trip per write, which raises
+both cost and per-write latency.
 
 Phase 1 has **no WAL**: an un-flushed MemTable (and an un-committed flush) is
 lost on crash — the crash test asserts exactly this (committed data survives,
@@ -46,25 +45,23 @@ walking skeleton but is the central durability question for Phase 2.
 
 **A. Batched WAL object:** buffer mutations locally, flush the WAL as one object
 every T ms / N writes. Durability granularity = the batch.
-- Pros: amortizes PUT cost/latency over many writes; this is the Turbopuffer
-  "~200 ms commit" / WarpStream shape.
+- Pros: amortizes PUT cost/latency over many writes.
 - Cons: up to T ms of acked-but-not-durable writes lost on crash (unless ack is
   deferred to WAL flush).
 
 **B. Defer ack until batch commit:** only ack a write once its batch WAL object
 is durable. No data loss, but per-write latency floor = the batch commit latency.
 
-**C. Local durable buffer in front (AutoMQ-style hybrid):** a small local WAL
+**C. Local durable buffer in front (hybrid):** a small local WAL
 (disk/EBS) fronts the object store; background upload. Recovers local durability
 at the cost of a stateful local component.
 
 ## Leaning
 
 No hard lean yet — this is precisely the trade-off the repo exists to *measure*
-before deciding. Phase 3's `$/1M writes vs flush batch size` curve is the
-evidence that should pick the point on the A↔B↔C spectrum. Provisional default
-for Phase 2 spike: **A with a configurable batch window**, instrumented so the
-cost/latency/durability-window triple is measurable.
+before deciding. The cost curve that was meant to pick a point between A, B and C
+was not measured. What the code has today: **A with a configurable batch size in
+operations** (no time limit), off by default.
 
 ## Reversal conditions
 
@@ -73,4 +70,4 @@ cost/latency/durability-window triple is measurable.
 
 ## Decision
 
-`TODO(Alan): review at Phase 2 start — this is THE trade-off to defend. One-line rationale:`
+`TODO(Alan)`: one-line rationale.
