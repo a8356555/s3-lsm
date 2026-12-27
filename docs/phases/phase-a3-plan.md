@@ -137,7 +137,7 @@ crash path can reach — reported as characterizations for Alan, not force-fitte
 
 - `N ops × M workloads` full scan green + report of any real bug found (red, halt, no self-fix).
 - M1 mutation proven to make the scan red (pasted output); reverted → all green.
-- FINDINGS 9–10 written; the author's interpretation is still open there.
+- FINDINGS 9–10 written, including the interpretation.
 
 ## Non-goals
 

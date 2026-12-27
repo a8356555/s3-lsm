@@ -1,9 +1,9 @@
 # ADR-0003: Cleanup of orphaned objects (lost commits & future compaction)
 
-> Status: **PROPOSAL — default implemented in Phase 2; awaiting Alan's decision**
+> Status: **Accepted** — Option A for compaction inputs, as implemented (status set 2026-12-27 to match the code)
 > Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ③", Phase 2 compaction
 
-## Implemented in Phase 2 (the conservative default; Alan ratifies below)
+## Implemented in Phase 2 (current behaviour)
 
 Option A (delayed GC by grace window) is what the code now does:
 - Compaction moves input SSTable keys to `Manifest.obsolete` with an
@@ -69,4 +69,24 @@ cost was not measured. Objects orphaned by lost commits are not swept.
 
 ## Decision
 
-`TODO(Alan)`: one-line rationale, including whether 1 hour is the right default.
+**Accepted: Option A, delayed deletion by a grace window, for compaction inputs
+only.**
+
+- **What the code does.** Compaction moves its inputs to `Manifest.obsolete` with a
+  timestamp. `Engine.collect_garbage` deletes entries older than `grace_seconds`
+  (3600 by default) that no branch head still lists (`src/s3lsm/engine.py`).
+  Nothing calls it automatically.
+- **Why delay.** A second engine that loaded the manifest before the compaction
+  still names the old SSTables. Deleting them at once gives that reader `NotFound`.
+  `grace_seconds=0` stays available and logs a warning. The delay is tested with an
+  injected clock (`tests/test_gc.py`).
+- **Is one hour right.** The value is a constant, not the result of a measurement.
+  In this engine a `get` or `scan` loads the manifest at the start of the call and
+  fetches its SSTables within the same call (`Engine.get`, `Engine.scan`), so a
+  reader needs the old objects only for the length of one call. One hour is far
+  above that. Its price is the storage held by obsolete objects for that hour,
+  which was not measured.
+- **Not covered.** Objects orphaned by a lost commit race or by a crash are never
+  swept; only keys on the `obsolete` list are deleted. This is the first half of
+  the problem in Context above and it stays open.
+- **When to change.** See the reversal conditions above.

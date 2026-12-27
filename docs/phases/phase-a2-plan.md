@@ -8,7 +8,7 @@
 > **DAG** instead of a single manifest — is a small, additive guard, not a rewrite.
 >
 > Branch semantics and the GC reference model are decided in **ADR-0005**
-> (implemented as defaults, not yet confirmed by the author). This plan implements ADR-0005's
+> (accepted as implemented, 2026-12-27). This plan implements ADR-0005's
 > leanings (redirect branches + protect-all-branch-heads GC).
 
 ## Thesis
@@ -143,7 +143,7 @@ port-9000/MinIO integration path is environment-gated and unchanged by A2).
   suite unchanged (paste both before/after counts).
 - GC-ignores-branches mutation proven to make a test red (pasted output); reverted → green.
 - Actual GC/compaction-critical diff LOC pasted; confirm ≤ 200 (kill clause).
-- FINDINGS A2 results and ADR-0005 written; the author's rationale is still open there.
+- FINDINGS A2 results and ADR-0005 written, including the rationale.
 
 ## Non-goals
 

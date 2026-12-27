@@ -53,14 +53,24 @@ orphans) are exactly the trade-offs the repo wants to measure, not hidden ones.
 ## Decision
 
 **Accepted: unique-key immutable manifest object + mutable `CURRENT` pointer,
-swapped with `If-Match` (`If-None-Match:*` to bootstrap).** Rationale:
+swapped with `If-Match` (`If-None-Match:*` to bootstrap).**
 
-- **(a) Deterministic read path.** Read is a fixed two hops (pointer → manifest);
-  the monotonic-seq alternative needs a LIST / forward-probe to find "current".
-- **(b) Immutable manifests.** Being content-addressable-ish and never mutated,
-  they are safely cacheable and give natural history / time-travel for free.
-- **(c) Measured retry cost is controllable.** The Phase 0 spike shows a rejected
-  CAS (412) is *cheaper* than a successful one, so pointer-CAS retry under
-  contention has a bounded, measured cost rather than an unknown one.
-
-`TODO(Alan)`: rewrite this section in your own words.
+- **What the code does.** `ManifestStore.commit` writes
+  `manifest/{seq}-{uuid}.json`, then swaps `CURRENT` with a conditional write. On a
+  conflict it reloads, applies the change again and retries
+  (`src/s3lsm/manifest.py`).
+- **Fixed read path.** A reader finds the current state with two GETs, pointer then
+  manifest. The pointer-free alternative needs a LIST to find the newest manifest.
+- **A lost or interrupted commit cannot damage anything.** Every manifest has its
+  own key, so a writer that loses the race, or crashes between the manifest PUT
+  and the pointer swap, leaves one unreferenced object and nothing else. The
+  reverse order does break: swapping the pointer first gives 22 violations in the
+  crash scan (FINDINGS, Finding 10, M1).
+- **Old manifests stay in place.** Branches and restore (ADR-0005) were later built
+  on this without changing the commit loop.
+- **Cost.** Every `get` pays the two GETs, because no manifest cache is built. All
+  writers queue on one pointer: 2.61× attempts at 8 writers in the spike. A
+  rejected CAS is cheaper than a successful one (6.85 vs 9.70 ms p50), but an
+  engine retry also re-reads the pointer and manifest and writes a new manifest.
+  The retry loop has no limit and no backoff. Orphan manifests are never deleted
+  (ADR-0003).

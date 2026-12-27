@@ -1,7 +1,8 @@
 # FINDINGS — s3-lsm
 
 > **How to read this file:** each finding records the setup and the raw result.
-> Lines marked `TODO(Alan)` are the author's own interpretation, not written yet.
+> The interpretation paragraphs are design notes derived from the code, the tests and
+> the measurements in this repo. Each one names the file it rests on.
 >
 > Findings 1–4 were measured on **local MinIO**. The crash scan (9–10) and the
 > branching results (A2) use an in-memory model of S3. Nothing here was measured on
@@ -17,7 +18,12 @@
   losing write did not mutate the object).
 - botocore `1.35.99` exposes `IfNoneMatch`/`IfMatch` as native params.
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** The whole commit protocol rests on these two preconditions.
+`put_if_absent` and `put_if_match` in `src/s3lsm/store.py` are the only way
+`ManifestStore.commit` moves `CURRENT`. The result holds for the pinned pair: MinIO
+`RELEASE.2025-04-08T15-41-24Z` (`docker/minio/Dockerfile`) and botocore 1.35.99
+(`pyproject.toml`). It says nothing about other MinIO releases or about AWS S3,
+which was not tested.
 
 ---
 
@@ -36,7 +42,15 @@ Observations: a successful CAS costs about the same as a plain PUT (9.70 vs
 10.72 ms p50); a rejected CAS is cheaper than a successful one (6.85 ms p50); GET
 takes 41–44% of the PUT time from p50 to p99.9.
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** A write that checks a precondition costs about the same as one
+that does not, so on this setup the CAS adds no visible latency per request. What
+sets the latency of an engine operation is the number of round trips. Without the
+WAL, a flush is one SSTable PUT, a pointer GET, a manifest GET, a manifest PUT and
+the pointer CAS (`Engine.flush`, `ManifestStore.commit`). A `get` reads the pointer
+and the manifest every time, because the engine has no manifest cache
+(`load_current`), plus one whole-object GET for each SSTable not yet in the reader
+cache. These numbers are for 1 KB objects on loopback; larger objects and real
+network distance were not measured.
 
 ---
 
@@ -57,7 +71,17 @@ these as product commit-throughput numbers.
   16–29); time for all 8 to serialize through the one pointer: p50 = 346.9 ms,
   p99 = 719.9 ms.
 
-**Interpretation:** `TODO(Alan)` (what the 2.61× means for a real workload)
+**Interpretation:** All writers share one pointer, so one CAS wins at a time and
+the others must retry. 2.61× means 8 commits took about 21 CAS attempts; the other
+13 were rejected. In the engine a lost attempt costs more than in the spike:
+`ManifestStore.commit` re-reads the pointer and the manifest and writes a new
+manifest object before every CAS (`src/s3lsm/manifest.py`), and the manifest of a
+lost attempt stays in the bucket. The loop has no retry limit and no wait between
+attempts. This suits a few writers that commit once per flush, not once per write.
+With more writers, the first change is a single committer or a batched commit in
+front of the pointer (ADR-0002, reversal conditions), not a different protocol.
+The spike document lists the cost at real-S3 round-trip times as an open risk, so
+these numbers should not be carried over to S3.
 
 ---
 
@@ -74,7 +98,12 @@ after-sstable-put seam):
   committed is lost in a crash; `batched_wal` recovers batches already written to the
   log (Finding 7).
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** Visibility has one source. A reader starts at `CURRENT` and sees
+only what that manifest lists (`ManifestStore.load_current`). An SSTable written
+before the crash is in the bucket but in no manifest, so no read path reaches it.
+Recovery therefore has no repair step: `Engine.open` reads the pointer and, with
+the WAL on, replays the log. The costs: the orphan object is never deleted
+(see Limitations), and with `durability="none"` the batch being flushed is gone.
 
 ---
 
@@ -93,7 +122,15 @@ after-sstable-put seam):
   without it (`test_crash_recovery_wal.py`). A batch closes after `wal_batch_size`
   operations; there is no time limit. Replay also skips any WAL object at or below the
   manifest's `flushed_wal_seq`, so a stale object cannot bring back old data
-  (`test_wal.py`). **Interpretation:** `TODO(Alan)`
+  (`test_wal.py`). **Interpretation:** the default stays `durability="none"`, the
+  Phase 1 behaviour (`src/s3lsm/config.py`); the cost of the WAL was not measured.
+  With the WAL on and the default `wal_batch_size=1`, every `put` or `delete` is one
+  extra PUT. A larger batch cuts requests, but up to `wal_batch_size − 1`
+  operations wait in memory and are lost in a crash. The `flushed_wal_seq` check
+  exists because `Engine.flush` commits the manifest first and deletes WAL objects
+  second. A crash between the two steps leaves WAL objects whose data is already in
+  a committed SSTable; replay skips them by sequence number instead of trusting
+  that the deletion finished.
 - **Finding 8 — delayed deletion.** Compaction inputs stay in the bucket until
   `collect_garbage` runs after a grace window, 1 hour by default (ADR-0003).
 
@@ -138,7 +175,14 @@ Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`)
 one writer. It checks the order of operations in the protocol, not the durability of
 real S3.
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** The earlier SIGKILL test crashes at one chosen point, after the
+SSTable PUT. The scan removes the choice: it crashes before every storage operation
+of each workload, so an ordering mistake cannot hide at a point nobody picked. Zero
+violations over 434 crashes says the order of operations in flush, compaction, GC
+and WAL retire keeps the four rules for these workloads with one writer. It says
+nothing about concurrent writers, about workloads outside the 7 scripts and the 40
+generated mixes, or about a real store: in the model an operation either happens
+completely or not at all.
 
 ### Finding 10 — every invariant has a mutation that proves it is load-bearing
 
@@ -179,7 +223,13 @@ Each of the four invariants is backed by a mutation the scan **actually catches*
 Three of the four invariants (I1, I3, I4) have a mutation on the crash path. I2 and
 the CAS mutation (M0) cannot be reached by a single-threaded crash scan.
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** A scan that reports zero violations is only useful if it can
+report one. Each rule was checked by breaking the code on purpose: reordering the
+commit gives 22 violations and dropping tombstones early gives 6. M0 is the useful
+miss. Removing the CAS changes nothing that a single-writer crash scan can see, so
+this suite cannot guard the CAS. That property is covered by a separate test with
+concurrent writers against MinIO (`tests/test_concurrent_commit.py`). The two test
+types cover different failures, and neither replaces the other.
 
 ## A2 — Time-travel / branching: the immutable-manifest "free lunch" and its one bill
 
@@ -197,7 +247,14 @@ a *consequence* of pointer independence + immutability — the write path gained
 A3 crash suite (20) and the full non-integration suite are byte-for-byte unaffected
 (66 → 72 = the 6 new tests; `20 passed` crash suite unchanged).
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** A branch is cheap because of what was already true: manifests
+and SSTables are never modified, so two pointers can safely name the same objects.
+`create_branch_pointer` writes one small object, and `commit` only swaps the pointer
+of its own branch (`EngineConfig.current_key`). The shared objects are also the
+cost. GC has to look at every branch head (F-A2-2), and all branches share one WAL
+prefix, so WAL together with branches is untested (see Limitations). A full copy
+per branch would only be needed if branches had to be isolated at the storage
+level.
 
 ### F-A2-2 — The bill lands entirely on GC, and it is ~10 lines.
 
@@ -230,7 +287,13 @@ is the specific hazard the spec's named mutation ("GC ignores branch references"
 targets; `test_MUTATION_gc_ignoring_branches_deletes_live_sstable` asserts it as a
 positive teeth test too.
 
-**Interpretation:** `TODO(Alan)`
+**Interpretation:** The guard protects exactly one thing: the SSTables listed by the
+current head of each branch (`Engine._referenced_sstable_keys`). Without it the
+failure is silent at delete time and only shows when the other branch next reads.
+Older snapshots are not protected. After compaction and GC, a snapshot whose
+SSTables were deleted can no longer be read, and no setting keeps snapshots
+restorable for a fixed time. This is the trade-off accepted in ADR-0005 Decision 2:
+protecting all history would mean compaction inputs are never reclaimed.
 
 ### F-A2-4 — PITR is a forward commit of an old manifest's content (history kept).
 
@@ -238,9 +301,12 @@ positive teeth test too.
 `parent_manifest_key = current head`, so seq stays monotonic and lineage is walkable
 (`snapshots()`), rather than a destructive pointer rewind
 (`test_pitr_reads_historical_value_after_restore`, green). **Known limit** (ADR-0005
-Consequences): under the Option-A GC default, restore reaches a snapshot only while
+Consequences): under the Option-A GC default, a snapshot can be read only while
 its SSTables survive GC. There is no retention horizon (a setting that keeps old
-snapshots restorable for a fixed time).
+snapshots restorable for a fixed time). `restore` does not check that the target's
+SSTables still exist: restoring to a snapshot whose SSTables GC has deleted commits
+without error, and the next read raises `NotFound`. This was checked by hand on the
+in-memory store on 2026-12-27; no test in the suite covers it.
 
 ## Limitations
 
@@ -258,7 +324,13 @@ What was **not** done, in one place:
   together with branches or restore is not tested.
 - **Orphans are not cleaned up.** GC deletes only the compaction inputs listed as
   obsolete. Objects left by a crash or a lost commit race stay in the bucket.
+- **GC is manual.** Nothing in `src/` calls `collect_garbage`; the caller has to.
+- **Commit retry is unbounded.** `ManifestStore.commit` retries without a limit and
+  without waiting between attempts (`src/s3lsm/manifest.py`).
+- **No manifest cache.** Every `get` and `scan` reads the pointer and the manifest
+  again (`ManifestStore.load_current`).
+- **Whole-object reads.** The engine downloads a whole SSTable before it looks at
+  the bloom filter or the block index (`Engine._reader_for`); see Finding 5.
+- **Restore does not verify its target.** See F-A2-4.
 
-## Retrospective
-
-`TODO(Alan)`: "If I redid this, I would change ___."
+Open work is listed in [roadmap.md](roadmap.md).

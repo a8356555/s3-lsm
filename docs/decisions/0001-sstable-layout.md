@@ -42,11 +42,21 @@ spending budget on a columnar encoder.
 
 ## Decision
 
-**Accepted: row-block layout.** Columnar is **not deferred to a later phase — it
-is moved to the README Non-goals.** Rationale: this repo's thesis is
-object-storage *physics* (commit protocol, request cost, immutable compaction),
-not scan performance; the OLAP read-path story is carried by ColumnStore v1.
-Declaring columnar a non-goal is itself a scope-discipline demonstration, which
-is a portfolio deliverable in its own right.
+**Accepted: row-block layout.** Columnar is a README non-goal, not a later phase.
 
-`TODO(Alan)`: rewrite this section in your own words.
+- **What the code does.** `encode_sstable` packs sorted `(key, flag, value)` entries
+  into blocks of about 4 KB (`block_size=4096`, `src/s3lsm/config.py`). Each block
+  has an index entry with its first and last key, and each SSTable has one bloom
+  filter (`src/s3lsm/sstable.py`).
+- **Why it fits.** The engine's interface is key-value: `put`, `get`, `delete` and
+  `scan` over a key range. Values are opaque bytes with no schema, so there are no
+  columns for a columnar layout to select. The tests and findings in this repo are
+  about commit, crash recovery and GC, and none of them depends on the layout
+  inside a block.
+- **Cost.** No per-column compression and no way to read part of a value.
+- **Where the code differs from Option A above.** Option A says one small object
+  range answers a key. The engine does not issue range requests: it downloads the
+  whole SSTable and searches it in memory (`Engine._reader_for`,
+  `src/s3lsm/engine.py`). Today the block index saves scanning, not bytes
+  transferred.
+- **When to change.** See the reversal conditions above.

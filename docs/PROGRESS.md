@@ -22,10 +22,10 @@ S3 conditional writes and measure what that costs. Original scope: SPEC.md.
 ## Decisions
 
 - Accepted (2026-07-11): ADR-0001 row-block SSTables, ADR-0002 manifest commit.
-- Implemented as defaults, not yet confirmed by the author: ADR-0003 delayed GC,
-  ADR-0004 batched WAL, ADR-0005 branching and GC.
-- The author's own rationale and interpretations are still marked in the ADRs and in
-  FINDINGS.md.
+- Accepted as implemented (2026-12-27): ADR-0003 delayed GC, ADR-0004 batched WAL
+  (off by default), ADR-0005 branching and GC.
+- The rationale in the ADRs and the interpretations in FINDINGS.md are design notes
+  derived from the code, tests and measurements in this repo.
 
 ## Not done
 

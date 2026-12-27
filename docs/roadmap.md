@@ -23,5 +23,5 @@ See [FINDINGS, Limitations](FINDINGS.md#limitations).
 ## Decisions (see docs/decisions/)
 
 - ADR-0001 (row-block) and ADR-0002 (pointer + If-Match): accepted 2026-07-11.
-- ADR-0003 (delayed GC), ADR-0004 (batched WAL) and ADR-0005 (branching): implemented
-  as defaults, not yet confirmed by the author.
+- ADR-0003 (delayed GC), ADR-0004 (batched WAL, off by default) and ADR-0005
+  (branching): accepted as implemented, 2026-12-27.

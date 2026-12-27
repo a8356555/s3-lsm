@@ -1,9 +1,9 @@
 # ADR-0004: WAL / durability trade-off on object storage
 
-> Status: **PROPOSAL — Option A (batched WAL) implemented opt-in in Phase 2; awaiting Alan's decision**
+> Status: **Accepted** — WAL off by default, batched WAL (Option A) opt-in, as implemented (status set 2026-12-27 to match the code)
 > Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ④", ADR-0002, Phase 2 (the repo's headline trade-off)
 
-## Implemented in Phase 2 (provisional default; Alan ratifies below)
+## Implemented in Phase 2 (current behaviour)
 
 Option A (batched WAL object) is now implemented, **opt-in** via
 `EngineConfig.durability="batched_wal"` (default `"none"` preserves Phase 1):
@@ -70,4 +70,25 @@ operations** (no time limit), off by default.
 
 ## Decision
 
-`TODO(Alan)`: one-line rationale.
+**Accepted: `durability="none"` by default; batched WAL (Option A) as an opt-in.**
+
+- **What the code does.** With the default, anything not yet committed by a flush
+  is lost in a crash. With `durability="batched_wal"`, every `wal_batch_size`
+  operations are written as one WAL object (default 1) and replayed by
+  `Engine.open` (`src/s3lsm/wal.py`, `src/s3lsm/config.py`).
+- **Why off by default.** It keeps the Phase 1 behaviour. The cost curve that was
+  meant to pick a batch size was never measured, so the repo has no basis for a
+  better default.
+- **What a batch size means.** At 1, every `put` or `delete` is one extra PUT and
+  nothing acknowledged is lost. Above 1, up to `wal_batch_size − 1` operations
+  wait in memory and are lost in a crash. There is no time limit that would flush
+  a part-full batch.
+- **Why the explicit `flushed_wal_seq` check.** `Engine.flush` commits the manifest
+  first and deletes WAL objects second. A crash between the two leaves WAL objects
+  whose data is already in a committed SSTable. Replay skips every object at or
+  below `flushed_wal_seq` instead of trusting that the deletion finished. Removing
+  the check brings back a planted stale value (`tests/test_wal.py`).
+- **Limits.** `retire_all` deletes every WAL object under the prefix, so the WAL
+  assumes one writer per prefix. Branches share that prefix; WAL with branches or
+  restore is not tested. Options B and C are not built.
+- **When to change.** See the reversal conditions above.

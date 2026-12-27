@@ -1,6 +1,6 @@
 # ADR-0005: Time-travel / branching — branch semantics & GC over the reference DAG
 
-> Status: **PROPOSAL — awaiting Alan's decision** (default implemented in Phase A2; Alan ratifies below)
+> Status: **Accepted** — Decision 1 Option A and Decision 2 Option A, as implemented in Phase A2 (status set 2026-12-27 to match the code)
 > Date: 2026-07-14 · Relates to: ADR-0002 (manifest commit protocol), ADR-0003 (orphan/obsolete cleanup)
 
 ## Thesis under test
@@ -71,7 +71,14 @@ destructive pointer-rewind.
 
 ### Decision 1 rationale
 
-`TODO(Alan)`: one line; confirm or override the leaning above.
+**Accepted: Option A, pointer fork.** `ManifestStore.create_branch_pointer` writes one
+`CURRENT-<name>` object that names an existing manifest, and copies nothing
+(`src/s3lsm/manifest.py`). It fits because manifests and SSTables are never
+modified, so two pointers can share them, and `commit` only swaps the pointer of
+its own branch. `restore` commits the old content as a new manifest, so history is
+kept. The cost is that all branches share one prefix: GC must read every branch
+head (Decision 2), and WAL with branches is untested. Change to B or C if branches
+must be isolated at the storage level.
 
 ---
 
@@ -152,16 +159,25 @@ backlog per the spec. (Total src addition ~140 LOC, mostly additive plumbing.)
 
 ### Decision 2 rationale
 
-`TODO(Alan)`: one line; confirm or override "protect all branch heads", and say whether
-a retention horizon is needed. None is built today.
+**Accepted: Option A, protect the SSTables of every branch head.**
+`Engine._referenced_sstable_keys` reads the head manifest of each `CURRENT*` pointer
+and `collect_garbage` skips those keys (`src/s3lsm/engine.py`). With the guard
+removed, another branch gets `NotFound` on its next read
+(`tests/test_branching.py`). No retention horizon is built. Snapshots older than a
+head are not protected, so a snapshot can be read only until GC deletes its
+SSTables. Protecting all history (Option B) would mean compaction inputs are never
+reclaimed, and the repo has no storage measurement to size a horizon with. Add a
+horizon when restore to a fixed age becomes a requirement.
 
 ---
 
 ## Consequences / known limitations
 
-- **PITR depth**: under Option A, `restore` to a snapshot whose SSTables a
-  compaction has retired and GC has swept will fail — restorable window = "until GC
-  crosses that snapshot's objects". Not measured.
+- **PITR depth**: under Option A, a snapshot whose SSTables a compaction has retired
+  and GC has swept can no longer be read. `restore` does not check this: it commits
+  without error and the next read raises `NotFound` (checked by hand on the
+  in-memory store, 2026-12-27; no test covers it). `branch(from_snapshot=…)` has no
+  such check either (`src/s3lsm/engine.py`). The restorable window is not measured.
 - **WAL × branch**: branch/restore is specified & tested under `durability="none"`.
   WAL replay keys off `flushed_wal_seq`, and restore takes the target snapshot's
   value (`Manifest.with_restored`, `src/s3lsm/manifest.py`), so it can move back.
