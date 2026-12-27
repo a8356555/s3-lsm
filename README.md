@@ -41,7 +41,7 @@ Details: [FINDINGS](docs/FINDINGS.md) · [limitations](docs/FINDINGS.md#limitati
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 90 tests; 18 of them need MinIO
+./.venv/bin/pytest -q                       # 93 tests; 18 of them need MinIO
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ```
 
@@ -70,6 +70,8 @@ garbage collection ([ADR-0003](docs/decisions/0003-orphan-object-cleanup.md)) ·
 an optional batched write-ahead log that recovers data not yet committed at a crash
 ([ADR-0004](docs/decisions/0004-wal-durability-tradeoff.md)) · branches and restore
 to an earlier version ([ADR-0005](docs/decisions/0005-branching-and-gc-dag.md)).
+An earlier version stays restorable only until garbage collection deletes its files;
+after that, restore refuses with an error that names the missing files.
 
 - Commit protocol: [ADR-0002](docs/decisions/0002-manifest-commit-protocol.md)
 - SSTable layout: [ADR-0001](docs/decisions/0001-sstable-layout.md)

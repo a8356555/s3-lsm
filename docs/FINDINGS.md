@@ -164,7 +164,8 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 
 Each count includes one run without a crash, so the 448 points are 434 crashes plus
 14 runs without a crash. Re-counted on 2026-12-27 at commit `e7408f0`, after branching
-added reads to GC.
+added reads to GC, and again after the restore check was added (F-A2-4): every row
+is unchanged, because no scanned workload calls `restore` or `branch`.
 
 Plus hypothesis-generated `put/delete/flush/compact` mixes (40 examples, each
 exhaustively crash-scanned) — 0 violations. The four invariants: ① committed data
@@ -303,10 +304,29 @@ protecting all history would mean compaction inputs are never reclaimed.
 (`test_pitr_reads_historical_value_after_restore`, green). **Known limit** (ADR-0005
 Consequences): under the Option-A GC default, a snapshot can be read only while
 its SSTables survive GC. There is no retention horizon (a setting that keeps old
-snapshots restorable for a fixed time). `restore` does not check that the target's
-SSTables still exist: restoring to a snapshot whose SSTables GC has deleted commits
-without error, and the next read raises `NotFound`. This was checked by hand on the
-in-memory store on 2026-12-27; no test in the suite covers it.
+snapshots restorable for a fixed time).
+
+Before 2026-12-27 neither `restore` nor `branch(from_snapshot=…)` checked that the
+target's SSTables still existed: a restore to a snapshot swept by GC committed
+without error and the next read raised `NotFound`. Both now list the SSTable prefix
+before writing anything and raise `SnapshotUnavailable`, which names the snapshot
+and every missing SSTable (`ManifestStore.load_snapshot`, `src/s3lsm/manifest.py`).
+On the in-memory store the two new tests failed before the check
+(`DID NOT RAISE`, 2 failed / 7 passed in `tests/test_branching.py`) and pass with it
+(9 passed); they also assert that a refused call leaves every object in the store
+byte for byte unchanged and the current data readable. Not run against MinIO.
+
+Cost, counted on the in-memory store: one extra LIST per call. `restore` goes from
+5 to 6 store calls, `branch(from_snapshot=…)` from 3 to 4. The LIST covers every
+object under the SSTable prefix, including obsolete and orphaned ones, so it grows
+with the bucket and not with the snapshot; its latency was not measured.
+
+**Still open:** the check and the commit are two separate steps. A
+`collect_garbage` in another process can delete an SSTable after the check passed
+and before the restored head is visible to it, and the restore then commits a
+manifest that names a deleted object. This window is not closed and no test covers
+it. Closing it needs GC and restore to coordinate (for example a retention horizon,
+or GC re-reading branch heads right before each delete), which is not built.
 
 ## Limitations
 
@@ -331,6 +351,9 @@ What was **not** done, in one place:
   again (`ManifestStore.load_current`).
 - **Whole-object reads.** The engine downloads a whole SSTable before it looks at
   the bloom filter or the block index (`Engine._reader_for`); see Finding 5.
-- **Restore does not verify its target.** See F-A2-4.
+- **Restore checks its target, but not atomically.** `restore` and
+  `branch(from_snapshot=…)` refuse a snapshot whose SSTables are gone, but a GC
+  running at the same moment can still delete one between the check and the commit.
+  Snapshots older than a branch head are still not protected from GC. See F-A2-4.
 
 Open work is listed in [roadmap.md](roadmap.md).

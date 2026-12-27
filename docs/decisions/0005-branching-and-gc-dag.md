@@ -174,10 +174,16 @@ horizon when restore to a fixed age becomes a requirement.
 ## Consequences / known limitations
 
 - **PITR depth**: under Option A, a snapshot whose SSTables a compaction has retired
-  and GC has swept can no longer be read. `restore` does not check this: it commits
-  without error and the next read raises `NotFound` (checked by hand on the
-  in-memory store, 2026-12-27; no test covers it). `branch(from_snapshot=…)` has no
-  such check either (`src/s3lsm/engine.py`). The restorable window is not measured.
+  and GC has swept can no longer be read. `restore` and `branch(from_snapshot=…)`
+  check this before writing: they list the SSTable prefix once and raise
+  `SnapshotUnavailable`, naming the snapshot and the missing SSTables
+  (`ManifestStore.load_snapshot`, `src/s3lsm/manifest.py`; tested on the in-memory
+  store only). The check is not atomic with the commit. A GC in another process
+  that read the branch heads before the restore committed can still delete an
+  SSTable the restored head needs, and the failure then shows up as `NotFound` on a
+  later read, as before. Closing that window needs a retention horizon or a GC that
+  re-reads branch heads before each delete; neither is built. The restorable window
+  is not measured.
 - **WAL × branch**: branch/restore is specified & tested under `durability="none"`.
   WAL replay keys off `flushed_wal_seq`, and restore takes the target snapshot's
   value (`Manifest.with_restored`, `src/s3lsm/manifest.py`), so it can move back.

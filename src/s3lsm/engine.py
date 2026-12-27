@@ -291,11 +291,13 @@ class Engine:
         """Fork a new branch ``name`` at ``from_snapshot`` (a manifest_key; default
         = this engine's current head) and return an Engine bound to it. The fork is
         a single small pointer PUT — no data is copied (ADR-0005). Raises
-        ``ValueError`` for an invalid name and ``BranchExists`` for a duplicate."""
+        ``ValueError`` for an invalid name, ``BranchExists`` for a duplicate, and
+        ``SnapshotUnavailable`` if ``from_snapshot`` lists an SSTable that no longer
+        exists (nothing is written in that case)."""
         _validate_branch_name(name)
         if from_snapshot is not None:
             source_key = from_snapshot
-            seq = Manifest.from_json(self._store.get(from_snapshot)).seq
+            seq = self._manifests.load_snapshot(from_snapshot).seq
         else:
             current = self._manifests.load_current()
             if current is None:
@@ -307,7 +309,9 @@ class Engine:
 
     def restore(self, snapshot: str) -> None:
         """Rewind this branch's visible state to ``snapshot`` (a manifest_key) via a
-        forward CAS commit (PITR). History is preserved (ADR-0005)."""
+        forward CAS commit (PITR). History is preserved (ADR-0005). Raises
+        ``SnapshotUnavailable``, before committing, if the snapshot lists an SSTable
+        that no longer exists."""
         self._manifests.restore(snapshot)
 
     def list_branches(self) -> list[BranchHead]:

@@ -16,8 +16,11 @@ S3 conditional writes and measure what that costs.
   GC, bloom filter, range scan, optional batched WAL.
 - **Phase A3** (2026-07-13, `b50e1fd`, `74bae37`): crash scan at every storage operation.
 - **Phase A2** (2026-07-14, `e118039`): branches, restore, and a GC guard across branches.
-- **Tests:** 90 collected. 72 run without Docker; 18 need MinIO. All 90 passed on
-  2026-12-27. CI runs lint and the full suite.
+- **Restore check** (2026-12-27): `restore` and `branch(from_snapshot=…)` refuse a
+  snapshot whose SSTables GC has deleted (FINDINGS F-A2-4).
+- **Tests:** 93 collected. 75 run without Docker; 18 need MinIO. All 90 passed on
+  2026-12-27 before the restore check. After it, the 75 passed and the 18 MinIO
+  tests were not re-run. CI runs lint and the full suite.
 
 ## Decisions
 

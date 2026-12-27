@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from .config import EngineConfig
-from .errors import BranchExists, CommitConflict
+from .errors import BranchExists, CommitConflict, SnapshotUnavailable
 from .store import ObjectStore
 
 _FORMAT_VERSION = 2
@@ -291,10 +291,27 @@ class ManifestStore:
         except CommitConflict as e:
             raise BranchExists(name) from e
 
+    def load_snapshot(self, manifest_key: str) -> Manifest:
+        """Load a historical manifest and check that every SSTable it lists is
+        still in the store; raise ``SnapshotUnavailable`` naming the missing ones.
+
+        GC protects only branch heads, so an older snapshot's SSTables may be gone
+        (ADR-0005). One LIST of the SSTable prefix, no SSTable is downloaded. The
+        check is not atomic with the commit that follows it: a GC that deletes
+        between the two is not detected (ADR-0005, known limitations)."""
+        manifest = Manifest.from_json(self._store.get(manifest_key))
+        present = set(self._store.list_keys(self._config.key("sstable") + "/"))
+        missing = sorted(s.key for s in manifest.sstables if s.key not in present)
+        if missing:
+            raise SnapshotUnavailable(manifest_key, manifest.seq, missing)
+        return manifest
+
     def restore(self, target_manifest_key: str) -> Manifest:
         """Rewind this store's branch to ``target_manifest_key``'s live set via a
-        forward CAS commit (PITR). History is preserved (ADR-0005)."""
-        target = Manifest.from_json(self._store.get(target_manifest_key))
+        forward CAS commit (PITR). History is preserved (ADR-0005). Raises
+        ``SnapshotUnavailable``, before committing, if the target lists an SSTable
+        that no longer exists."""
+        target = self.load_snapshot(target_manifest_key)
         return self.commit(lambda base: base.with_restored(target))
 
     def list_branch_heads(self) -> list[BranchHead]:

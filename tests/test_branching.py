@@ -23,7 +23,7 @@ import pytest
 import s3lsm.engine as engine_mod
 from s3lsm.config import EngineConfig
 from s3lsm.engine import Engine
-from s3lsm.errors import NotFound
+from s3lsm.errors import NotFound, SnapshotUnavailable
 from tests.crash.faulty_store import InMemoryStore
 
 # BranchExists is introduced by the A2 implementation; import lazily so the red
@@ -177,6 +177,77 @@ def test_MUTATION_gc_ignoring_branches_deletes_live_sstable(monkeypatch):
 
         with pytest.raises(NotFound):
             _open(cfg, "dev").get("a")  # X was deleted -> dangling reference
+
+
+# --------------------------------------------------------------------------- #
+# 3b. A snapshot whose SSTables GC has deleted must be refused BEFORE anything is
+#     committed, by both restore and branch(from_snapshot=...).
+# --------------------------------------------------------------------------- #
+def _setup_snapshot_swept_by_gc(cfg: EngineConfig) -> tuple[Engine, str, str]:
+    """k=v1 (SSTable X, snapshot S1), k=v2 (SSTable Y), compact X+Y -> Z, then GC
+    deletes X and Y. Returns (engine, S1's manifest_key, X's key)."""
+    from datetime import UTC, datetime, timedelta
+
+    e = _open(cfg)
+    e.put("k", "v1")
+    x = e.flush()  # SSTable X; the manifest committed here is S1
+    assert x is not None
+    s1 = e.snapshots()[0].manifest_key
+    e.put("k", "v2")
+    e.flush()  # SSTable Y
+    e.maybe_compact()  # X + Y -> Z ; X, Y obsolete
+    deleted = e.collect_garbage(grace_seconds=0, now=datetime.now(UTC) + timedelta(days=1))
+    assert x.key in deleted  # precondition: S1's only SSTable is really gone
+    return e, s1, x.key
+
+
+def test_restore_to_snapshot_with_deleted_sstable_is_refused():
+    with shared_store() as cfg:
+        e, s1, x_key = _setup_snapshot_swept_by_gc(cfg)
+        objects_before = dict(e._store.objects)  # every object: data, manifests, pointers
+        head_before = e.snapshots()[0]
+
+        with pytest.raises(SnapshotUnavailable) as exc:
+            e.restore(s1)
+        assert exc.value.manifest_key == s1
+        assert exc.value.missing == [x_key]
+        assert s1 in str(exc.value) and x_key in str(exc.value)
+
+        # Nothing was written: same objects byte for byte, same head, data readable.
+        assert e._store.objects == objects_before
+        assert e.snapshots()[0] == head_before
+        assert e.get("k") == _b("v2")
+        assert _open(cfg).get("k") == _b("v2")  # cold reopen
+
+
+def test_branch_from_snapshot_with_deleted_sstable_is_refused():
+    with shared_store() as cfg:
+        main, s1, x_key = _setup_snapshot_swept_by_gc(cfg)
+        objects_before = dict(main._store.objects)
+
+        with pytest.raises(SnapshotUnavailable) as exc:
+            main.branch("old", from_snapshot=s1)
+        assert exc.value.manifest_key == s1
+        assert exc.value.missing == [x_key]
+
+        # No branch pointer was created and main is untouched.
+        assert main._store.objects == objects_before
+        assert {b.name for b in main.list_branches()} == {"main"}
+        assert _open(cfg).get("k") == _b("v2")
+
+
+def test_branch_from_snapshot_with_sstables_present_still_works():
+    with shared_store() as cfg:
+        main = _open(cfg)
+        main.put("k", "v1")
+        main.flush()
+        s1 = main.snapshots()[0].manifest_key
+        main.put("k", "v2")
+        main.flush()
+
+        main.branch("old", from_snapshot=s1)
+        assert _open(cfg, "old").get("k") == _b("v1")
+        assert _open(cfg).get("k") == _b("v2")
 
 
 # --------------------------------------------------------------------------- #

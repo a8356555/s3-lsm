@@ -25,3 +25,17 @@ class CorruptSSTable(S3LSMError):
 
 class BranchExists(S3LSMError):
     """A branch pointer already exists for the requested name (A2 branching)."""
+
+
+class SnapshotUnavailable(S3LSMError):
+    """A snapshot cannot be restored or branched from: at least one SSTable its
+    manifest lists is no longer in the store (typically deleted by GC)."""
+
+    def __init__(self, manifest_key: str, seq: int, missing: list[str]) -> None:
+        super().__init__(
+            f"snapshot {manifest_key} (seq {seq}) is missing {len(missing)} SSTable(s): "
+            + ", ".join(missing)
+        )
+        self.manifest_key = manifest_key
+        self.seq = seq
+        self.missing = missing
