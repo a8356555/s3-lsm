@@ -1,7 +1,7 @@
 # ADR-0001: SSTable on-object layout — row-block vs columnar
 
 > Status: **Accepted** (row-block; ratified by Alan 2026-07-11)
-> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ①"
+> Date: 2026-07-11
 
 ## Context
 

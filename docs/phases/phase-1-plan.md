@@ -6,7 +6,7 @@
 > document freezes the interface contracts, file formats, and task list BEFORE
 > any implementation. Layer ② turns the red tests green without touching them.
 >
-> Scope (SPEC.md Phase 1): `put(k,v)` → MemTable → flush → SSTable on MinIO →
+> Scope (Phase 1): `put(k,v)` → MemTable → flush → SSTable on MinIO →
 > manifest CAS commit → `get(k)`. **Explicitly NOT in Phase 1**: delete/tombstone,
 > compaction, WAL, cache, range scan. Coverage relaxed to critical path +
 > crash/concurrency (Walking Skeleton rule).
@@ -158,7 +158,7 @@ class MemTable:
     def size_bytes(self) -> int: ...      # running estimate for flush threshold
 ```
 Backed by a sorted structure (Phase 1: dict + sort on flush is fine; skiplist is
-v1-proven and explicitly not re-done, per SPEC.md).
+v1-proven and explicitly not re-done).
 
 ### 3.5 `manifest.py` — `Manifest` + `ManifestStore`
 ```python

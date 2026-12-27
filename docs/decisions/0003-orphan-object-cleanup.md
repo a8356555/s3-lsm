@@ -1,7 +1,7 @@
 # ADR-0003: Cleanup of orphaned objects (lost commits & future compaction)
 
 > Status: **Accepted** — Option A for compaction inputs, as implemented (status set 2026-12-27 to match the code)
-> Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ③", Phase 2 compaction
+> Date: 2026-07-11 (updated 2026-07-12) · Relates to: Phase 2 compaction
 
 ## Implemented in Phase 2 (current behaviour)
 

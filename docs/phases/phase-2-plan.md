@@ -3,7 +3,7 @@
 > Status: implemented 2026-07-12 (`18ad43a`, `f9ced8f`, `cdb9122`). Kept as written before the build.
 
 > Layer ① of the two-layer protocol: freeze contracts + red-test plan before
-> implementing. Scope (SPEC.md Phase 2): tombstone/delete · compaction
+> implementing. Scope (Phase 2): tombstone/delete · compaction
 > (tiered + switchable leveled) · read path (per-SSTable bloom + zone-map +
 > range scan) · WAL/durability trade-off (ADR-0004). Delayed deletion → ADR-0003.
 >

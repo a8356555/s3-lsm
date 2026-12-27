@@ -5,7 +5,7 @@
 ## Goal
 
 An LSM storage engine on object storage: rebuild an earlier local-disk LSM tree on
-S3 conditional writes and measure what that costs. Original scope: SPEC.md.
+S3 conditional writes and measure what that costs.
 
 ## Done
 

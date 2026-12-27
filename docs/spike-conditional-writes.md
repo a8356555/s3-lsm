@@ -7,7 +7,7 @@
 ## Question this spike answers
 
 Can we build an object-storage-native atomic manifest commit on top of S3 `PUT If-None-Match` / `PUT If-Match`?
-Concretely (SPEC.md Phase 0):
+Concretely (Phase 0):
 
 1. Do the CAS preconditions behave per the S3 contract **on the MinIO version we run**?
 2. Can two concurrent writers race to commit one manifest pointer, with **exactly one** winning?

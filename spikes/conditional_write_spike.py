@@ -5,7 +5,7 @@ a go/no-go signal for building an object-storage-native manifest commit
 protocol on top of `PUT If-None-Match` / `PUT If-Match`. It is NOT production
 code and is deliberately excluded from the package under src/.
 
-What it validates (see SPEC.md Phase 0):
+What it validates:
   A. Capability probe   — do the CAS preconditions behave per the S3 contract?
   B. Latency profile    — p50/p99 for PUT / GET / CAS-success / CAS-conflict.
   C. Concurrency race   — N writers contend to swap one manifest pointer via

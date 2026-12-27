@@ -1,7 +1,7 @@
 # ADR-0004: WAL / durability trade-off on object storage
 
 > Status: **Accepted** — WAL off by default, batched WAL (Option A) opt-in, as implemented (status set 2026-12-27 to match the code)
-> Date: 2026-07-11 (updated 2026-07-12) · Relates to: SPEC.md "必交付 ADR ④", ADR-0002, Phase 2 (the repo's headline trade-off)
+> Date: 2026-07-11 (updated 2026-07-12) · Relates to: ADR-0002, Phase 2 (the repo's headline trade-off)
 
 ## Implemented in Phase 2 (current behaviour)
 

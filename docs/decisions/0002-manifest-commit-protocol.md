@@ -1,7 +1,7 @@
 # ADR-0002: Manifest commit protocol — pointer + If-Match vs monotonic If-None-Match
 
 > Status: **Accepted** (unique-key immutable manifest + mutable CURRENT pointer; ratified by Alan 2026-07-11)
-> Date: 2026-07-11 · Relates to: SPEC.md "必交付 ADR ②", Phase 0 spike, ADR-0004
+> Date: 2026-07-11 · Relates to: Phase 0 spike, ADR-0004
 
 ## Context
 
