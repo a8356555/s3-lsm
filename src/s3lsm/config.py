@@ -27,6 +27,13 @@ class EngineConfig:
     # size; the decoded Python objects take more memory). 0 turns the cache off.
     sstable_metadata_cache_bytes: int = 8 << 20  # 8 MiB
 
+    # -- Commit retry (ManifestStore.commit) --
+    # After a lost pointer swap, wait a random time between 0 and
+    # min(max, base * 2**(failed attempts - 1)) seconds, then try again.
+    commit_max_attempts: int = 10  # then raise CommitRetriesExhausted
+    commit_backoff_base_seconds: float = 0.05
+    commit_backoff_max_seconds: float = 2.0
+
     # -- Phase 2: compaction --
     compaction_strategy: str = "tiered"  # "tiered" | "leveled"
     tiered_fanout: int = 4

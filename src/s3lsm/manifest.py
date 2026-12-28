@@ -16,13 +16,20 @@ Phase 2 adds:
 from __future__ import annotations
 
 import json
+import random
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from .config import EngineConfig
-from .errors import BranchExists, CommitConflict, SnapshotUnavailable
+from .errors import (
+    BranchExists,
+    CommitConflict,
+    CommitRetriesExhausted,
+    SnapshotUnavailable,
+)
 from .store import ObjectStore
 
 _FORMAT_VERSION = 2
@@ -234,8 +241,14 @@ class ManifestStore:
     def commit(self, apply_fn: Callable[[Manifest], Manifest]) -> Manifest:
         """Optimistic CAS commit. ``apply_fn`` is pure and re-applied on every
         retry so a losing writer rebases onto the winner's manifest.
+
+        Waits a random, growing time after each lost swap and raises
+        ``CommitRetriesExhausted`` after ``commit_max_attempts`` of them.
         """
-        while True:
+        max_attempts = self._config.commit_max_attempts
+        for attempt in range(1, max_attempts + 1):
+            if attempt > 1:
+                self._back_off(failed_attempts=attempt - 1)
             self.commit_attempts += 1
             current = self.load_current()
             base = current[0] if current is not None else Manifest.empty()
@@ -269,6 +282,16 @@ class ManifestStore:
                 # Someone advanced CURRENT first. Our manifest object is now an
                 # orphan (cleanup deferred, ADR-0003). Rebase and retry.
                 continue
+        raise CommitRetriesExhausted(self._config.current_key, max_attempts)
+
+    def _back_off(self, failed_attempts: int) -> None:
+        """Sleep a random time (full jitter), so that writers that lost the same
+        race do not all retry at the same moment."""
+        longest = min(
+            self._config.commit_backoff_max_seconds,
+            self._config.commit_backoff_base_seconds * 2 ** (failed_attempts - 1),
+        )
+        time.sleep(random.uniform(0, longest))
 
     # -- A2 branching: pointer operations over the same immutable manifests ----
     def create_branch_pointer(

@@ -4,6 +4,7 @@ from .config import EngineConfig
 from .engine import Engine
 from .errors import (
     CommitConflict,
+    CommitRetriesExhausted,
     CorruptSSTable,
     NotFound,
     S3LSMError,
@@ -16,6 +17,7 @@ __all__ = [
     "S3LSMError",
     "NotFound",
     "CommitConflict",
+    "CommitRetriesExhausted",
     "CorruptSSTable",
     "SnapshotUnavailable",
 ]

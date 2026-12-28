@@ -19,6 +19,22 @@ class CommitConflict(S3LSMError):
     """
 
 
+class CommitRetriesExhausted(S3LSMError):
+    """A commit lost the pointer swap ``attempts`` times in a row and gave up.
+
+    Nothing was committed and earlier commits are intact. After a failed flush the
+    data is still in the MemTable, so calling ``flush`` again later is safe.
+    """
+
+    def __init__(self, pointer_key: str, attempts: int) -> None:
+        super().__init__(
+            f"commit to {pointer_key} gave up after {attempts} attempts: "
+            "another writer moved the pointer first each time"
+        )
+        self.pointer_key = pointer_key
+        self.attempts = attempts
+
+
 class CorruptSSTable(S3LSMError):
     """An SSTable blob failed structural validation (bad magic, truncated, ...)."""
 
