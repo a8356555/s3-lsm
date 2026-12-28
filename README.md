@@ -51,7 +51,7 @@ Latency of a get was measured too, but on a busy shared machine, so it is only i
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 116 tests; 19 of them need MinIO
+./.venv/bin/pytest -q                       # 118 tests; 19 of them need MinIO
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, about 15 minutes
 ```
@@ -81,8 +81,7 @@ stops after 10 with `CommitRetriesExhausted`. Committed data stays readable and 
 unsaved batch stays in memory, so `flush` can be called again.
 
 **Also built** (correctness-tested; only compaction and the bloom filter are
-benchmarked): deletes · compaction (tiered, switchable to leveled; run it from one
-process only, see limitations) · bloom filters and range scan · delayed-deletion
+benchmarked): deletes · compaction (tiered, switchable to leveled) · bloom filters and range scan · delayed-deletion
 garbage collection ([ADR-0003](docs/decisions/0003-orphan-object-cleanup.md)) ·
 an optional batched write-ahead log that recovers data not yet committed at a crash
 ([ADR-0004](docs/decisions/0004-wal-durability-tradeoff.md)) · branches and restore

@@ -459,12 +459,11 @@ What was **not** done, in one place:
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
   together with branches or restore is not tested.
-- **Two compactions at the same time can bring back a deleted key.** If another
-  process deletes a key and finishes a full compaction (which drops the delete marker)
-  while this one is still merging an older version of that key, this one's commit adds
-  the old value again. `Manifest.with_compaction` does not check on a retry that its
-  inputs are still live. Reproduced by hand on the in-memory store on 2026-12-28, at
-  `6f46930` and now. Not fixed; run compaction from one process only.
+- **Two compactions at the same time waste work.** The one that commits last finds its
+  inputs already replaced, drops its result and leaves the merged object as an orphan.
+  Until 2026-12-28 it committed anyway and could bring back a deleted key; the check is
+  in `Manifest.with_compaction`, tested in `tests/test_concurrent_compaction.py` on
+  the in-memory store with one fixed interleaving.
 - **Orphans are not cleaned up.** GC deletes only the compaction inputs listed as
   obsolete. Objects left by a crash or a lost commit race stay in the bucket. A flush
   that gives up also leaves its SSTable, and the next flush writes a new one.

@@ -22,6 +22,7 @@ from .compaction import (
     execute_compaction,
 )
 from .config import EngineConfig
+from .errors import StaleCompaction
 from .manifest import BranchHead, Manifest, ManifestStore, SnapshotInfo, SSTableMeta
 from .memtable import MemTable
 from .record import Lookup
@@ -224,7 +225,12 @@ class Engine:
 
     # -- compaction & GC ----------------------------------------------------
     def maybe_compact(self) -> CompactionStats | None:
-        """Run one compaction job if the strategy wants one; else None."""
+        """Run one compaction job if the strategy wants one; else None.
+
+        Also None if another commit replaced the job's inputs during the merge. The
+        merged object then stays in the bucket as an orphan (ADR-0003). It is not
+        deleted here: a swap that succeeded but whose reply was lost looks the same,
+        and then the object is live."""
         current = self._manifests.load_current()
         if current is None:
             return None
@@ -241,7 +247,13 @@ class Engine:
             job, self._store, self._config, drop_tombstones=drop
         )
         now = _now_iso()
-        self._manifests.commit(lambda base: base.with_compaction(input_keys, outputs, now))
+        try:
+            self._manifests.commit(
+                lambda base: base.with_compaction(input_keys, outputs, now)
+            )
+        except StaleCompaction as e:
+            _log.info("compaction dropped: %s", e)
+            return None
         for k in input_keys:  # inputs are obsolete now; drop cached readers
             self._reader_cache.discard(k)
         self.last_compaction_stats = stats

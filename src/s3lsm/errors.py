@@ -35,6 +35,14 @@ class CommitRetriesExhausted(S3LSMError):
         self.attempts = attempts
 
 
+class StaleCompaction(S3LSMError):
+    """A compaction's inputs were replaced by another commit before it committed.
+
+    Committing its output would add old versions of keys again, including deleted
+    ones, so it is dropped. Nothing is lost: the other commit holds the data.
+    """
+
+
 class CorruptSSTable(S3LSMError):
     """An SSTable blob failed structural validation (bad magic, truncated, ...)."""
 

@@ -16,7 +16,6 @@
 ## Not done (no date set)
 
 - Real-S3 run: commit latency compared with MinIO
-- Fix: two compactions at the same time can bring back a deleted key
 - Block cache (a warm hit fetches its block every time)
 - Cost per million writes against flush batch size
 - Range scan and WAL benchmarks; larger data sizes

@@ -29,6 +29,7 @@ from .errors import (
     CommitConflict,
     CommitRetriesExhausted,
     SnapshotUnavailable,
+    StaleCompaction,
 )
 from .store import ObjectStore
 
@@ -133,7 +134,14 @@ class Manifest:
 
         Outputs keep the created_seq the executor stamped (max of the inputs) so
         they do not wrongly shadow fresher data in non-input SSTables.
+
+        Raises ``StaleCompaction`` if any input is no longer live. ``commit`` calls
+        this again on every retry, so the check always runs on the manifest that the
+        pointer swap is conditional on.
         """
+        gone = input_keys - {s.key for s in self.sstables}
+        if gone:
+            raise StaleCompaction(f"inputs no longer live: {', '.join(sorted(gone))}")
         now = now or _now_iso()
         remaining = [s for s in self.sstables if s.key not in input_keys]
         new_obsolete = (

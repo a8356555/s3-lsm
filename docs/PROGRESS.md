@@ -20,7 +20,7 @@ S3 conditional writes and measure what that costs.
   snapshot whose SSTables GC has deleted (FINDINGS F-A2-4).
 - **Read path and benchmark** (2026-12-28): range requests, manifest cache, commit
   retry limit, `benchmarks/engine_bench.py` (FINDINGS 11–13).
-- **Tests:** 116 collected. 97 run without Docker; 19 need MinIO. All 116 passed on
+- **Tests:** 118 collected. 99 run without Docker; 19 need MinIO. All 118 passed on
   2026-12-28. CI runs lint and the full suite.
 
 ## Decisions
@@ -33,8 +33,7 @@ S3 conditional writes and measure what that costs.
 
 ## Not done
 
-Real-S3 measurements, cost figures, a block cache, and a fix for two compactions
-running at the same time. Full list:
+Real-S3 measurements, cost figures and a block cache. Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 
 ## Environment notes
