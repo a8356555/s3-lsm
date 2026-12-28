@@ -223,19 +223,29 @@ class ManifestStore:
         # Cumulative CAS attempts across all commits — the concurrency test reads
         # this to prove a conflict+retry actually happened (anti-fraud).
         self.commit_attempts = 0
+        # The last manifest this store loaded or committed, as (key, manifest).
+        # Safe to reuse: a manifest object never changes and its key is unique.
+        # Which key is current is never cached; load_current reads it every time.
+        self._cached: tuple[str, Manifest] | None = None
 
     def load_current(self) -> tuple[Manifest, str, str] | None:
         """Return (manifest, current_pointer_etag, manifest_key) or None.
 
         ``manifest_key`` (3rd element, added for A2) is the object the branch
         pointer currently names — commit() stamps it as the new manifest's parent.
+
+        Reads the pointer on every call, so a new commit by any writer is seen. The
+        manifest body is fetched only if the pointer names one not cached here.
         """
         pointer = self._store.try_get_with_etag(self._config.current_key)
         if pointer is None:
             return None
         doc, etag = pointer
         manifest_key = json.loads(doc)["manifest_key"]
+        if self._cached is not None and self._cached[0] == manifest_key:
+            return self._cached[1], etag, manifest_key
         manifest = Manifest.from_json(self._store.get(manifest_key))
+        self._cached = (manifest_key, manifest)
         return manifest, etag, manifest_key
 
     def commit(self, apply_fn: Callable[[Manifest], Manifest]) -> Manifest:
@@ -277,6 +287,7 @@ class ManifestStore:
                     self._store.put_if_match(
                         self._config.current_key, pointer, current[1]
                     )
+                self._cached = (manifest_key, new)
                 return new
             except CommitConflict:
                 # Someone advanced CURRENT first. Our manifest object is now an
