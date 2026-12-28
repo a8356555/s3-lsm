@@ -23,6 +23,10 @@ class EngineConfig:
     block_size: int = 4096
     memtable_flush_threshold_bytes: int = 1 << 20  # 1 MiB
 
+    # Limit for the cached index + bloom filter of recently read SSTables (encoded
+    # size; the decoded Python objects take more memory). 0 turns the cache off.
+    sstable_metadata_cache_bytes: int = 8 << 20  # 8 MiB
+
     # -- Phase 2: compaction --
     compaction_strategy: str = "tiered"  # "tiered" | "leveled"
     tiered_fanout: int = 4

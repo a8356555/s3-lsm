@@ -75,6 +75,10 @@ class InMemoryStore:
             raise NotFound(key)
         return current[0]
 
+    def get_range(self, key: str, offset: int, length: int) -> bytes:
+        # Like S3: a range that runs past the end returns the bytes that exist.
+        return self.get(key)[offset : offset + length]
+
     def try_get_with_etag(self, key: str) -> tuple[bytes, str] | None:
         current = self._objects.get(key)
         if current is None:
@@ -143,6 +147,12 @@ class FaultyStore:
         self._guard("get", key)
         body = self._backing.get(key)
         self._record("get", key)
+        return body
+
+    def get_range(self, key: str, offset: int, length: int) -> bytes:
+        self._guard("get_range", key)
+        body = self._backing.get_range(key, offset, length)
+        self._record("get_range", key)
         return body
 
     def try_get_with_etag(self, key: str) -> tuple[bytes, str] | None:

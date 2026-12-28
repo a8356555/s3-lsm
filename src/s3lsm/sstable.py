@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import bisect
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from .bloom import BloomFilter
@@ -23,6 +23,14 @@ _U64 = struct.Struct("<Q")
 # index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k, magic
 _FOOTER = struct.Struct("<QQQQII4s")
 _FOOTER_LEN = _FOOTER.size
+
+# First read of a ranged open: the last bytes of the object. With 16-byte keys and
+# 100-byte values, the metadata of a 1 MiB SSTable (default flush size) fits, so
+# opening one takes one request. Larger metadata takes a second request.
+TAIL_GUESS_BYTES = 32 * 1024
+
+# (offset, length) -> bytes of the SSTable object
+ReadRange = Callable[[int, int], bytes]
 
 _FLAG_VALUE = 0
 _FLAG_TOMBSTONE = 1
@@ -57,6 +65,13 @@ def _read_entry(blob: bytes, off: int) -> tuple[bytes, Lookup, int]:
     val, off = _read_bytes(blob, off)
     value: Lookup = TOMBSTONE if flag == _FLAG_TOMBSTONE else val
     return key, value, off
+
+
+def _iter_entries(blocks: bytes) -> Iterator[tuple[bytes, Lookup]]:
+    off = 0
+    while off < len(blocks):
+        key, value, off = _read_entry(blocks, off)
+        yield key, value
 
 
 @dataclass(frozen=True)
@@ -135,34 +150,90 @@ def encode_sstable(
     return bytes(out)
 
 
+@dataclass(frozen=True)
+class _Footer:
+    index_off: int
+    index_len: int
+    bloom_len: int
+    num_blocks: int
+    bloom_k: int
+
+
+def _parse_footer(tail: bytes, object_size: int) -> _Footer:
+    """Decode the footer from the last bytes of an object of ``object_size`` bytes."""
+    if len(tail) < _FOOTER_LEN:
+        raise CorruptSSTable("blob shorter than footer")
+    index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k, magic = (
+        _FOOTER.unpack_from(tail, len(tail) - _FOOTER_LEN)
+    )
+    if magic != _MAGIC:
+        raise CorruptSSTable("bad magic (not an S3L2 SSTable)")
+    # The sections must fill the object exactly; otherwise an offset is wrong.
+    if index_off + index_len != bloom_off or bloom_off + bloom_len + _FOOTER_LEN != object_size:
+        raise CorruptSSTable("footer offsets do not match the object size")
+    return _Footer(index_off, index_len, bloom_len, num_blocks, bloom_k)
+
+
+def _read_exact(read_range: ReadRange, offset: int, length: int) -> bytes:
+    data = read_range(offset, length)
+    if len(data) != length:
+        raise CorruptSSTable(f"wanted {length} bytes at offset {offset}, got {len(data)}")
+    return data
+
+
 class SSTableReader:
+    """Holds an SSTable's index and bloom filter; reads blocks when needed.
+
+    ``SSTableReader(blob)`` reads from a whole object in memory.
+    ``SSTableReader.open_ranged`` reads from a store with range requests.
+    """
+
     def __init__(self, blob: bytes) -> None:
-        if len(blob) < _FOOTER_LEN:
+        footer = _parse_footer(blob, len(blob))
+        self._load(footer, blob[footer.index_off : -_FOOTER_LEN], lambda o, n: blob[o : o + n])
+
+    @classmethod
+    def open_ranged(
+        cls, read_range: ReadRange, size: int, tail_guess: int = TAIL_GUESS_BYTES
+    ) -> SSTableReader:
+        """Open an object of ``size`` bytes without downloading its blocks.
+
+        Reads the last ``tail_guess`` bytes; if the metadata starts earlier, reads
+        the missing part with one more request."""
+        if size < _FOOTER_LEN:
             raise CorruptSSTable("blob shorter than footer")
-        index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k, magic = (
-            _FOOTER.unpack_from(blob, len(blob) - _FOOTER_LEN)
-        )
-        if magic != _MAGIC:
-            raise CorruptSSTable("bad magic (not an S3L2 SSTable)")
-        self._blob = blob
+        tail_len = min(size, max(tail_guess, _FOOTER_LEN))
+        start = size - tail_len
+        tail = _read_exact(read_range, start, tail_len)
+        footer = _parse_footer(tail, size)
+        if footer.index_off < start:
+            tail = _read_exact(read_range, footer.index_off, start - footer.index_off) + tail
+            start = footer.index_off
+        reader = cls.__new__(cls)
+        reader._load(footer, tail[footer.index_off - start : -_FOOTER_LEN], read_range)
+        return reader
+
+    def _load(self, footer: _Footer, metadata: bytes, read_range: ReadRange) -> None:
+        """Decode ``metadata`` (the index section followed by the bloom section)."""
+        self._read_range = read_range
+        self.metadata_bytes = len(metadata)
         self._index: list[_BlockIndexEntry] = []
-        off = index_off
-        end = index_off + index_len
-        for _ in range(num_blocks):
-            first_key, off = _read_bytes(blob, off)
-            last_key, off = _read_bytes(blob, off)
-            (block_off,) = _U64.unpack_from(blob, off)
+        off = 0
+        for _ in range(footer.num_blocks):
+            first_key, off = _read_bytes(metadata, off)
+            last_key, off = _read_bytes(metadata, off)
+            (block_off,) = _U64.unpack_from(metadata, off)
             off += _U64.size
-            (block_len,) = _U64.unpack_from(blob, off)
+            (block_len,) = _U64.unpack_from(metadata, off)
             off += _U64.size
-            (n,) = _U32.unpack_from(blob, off)
+            (n,) = _U32.unpack_from(metadata, off)
             off += _U32.size
             self._index.append(_BlockIndexEntry(first_key, last_key, block_off, block_len, n))
-        if off != end:
+        if off != footer.index_len:
             raise CorruptSSTable("index section length mismatch")
         if not self._index:
             raise CorruptSSTable("SSTable has no blocks")
-        self._bloom = BloomFilter.from_bytes(blob[bloom_off : bloom_off + bloom_len], bloom_k)
+        self._bloom = BloomFilter.from_bytes(metadata[footer.index_len :], footer.bloom_k)
         self._first_keys = [e.first_key for e in self._index]
         # Instrumentation (reset per lookup/scan):
         self.last_blocks_scanned = 0
@@ -212,41 +283,32 @@ class SSTableReader:
         """Yield (key, value|TOMBSTONE) for start <= key < end, in key order.
 
         Blocks whose [min,max] cannot overlap [start,end) are skipped (zone map);
-        ``last_blocks_scanned`` counts blocks actually read.
+        ``last_blocks_scanned`` counts blocks actually read. The remaining blocks
+        are next to each other, so they are fetched with one read.
         """
-        self.last_blocks_scanned = 0
-        for entry in self._index:
-            if end is not None and entry.first_key >= end:
-                break  # index is ordered; no later block can be in range
-            if start is not None and entry.last_key < start:
-                continue  # block entirely below the range
-            self.last_blocks_scanned += 1
-            for key, value in self._iter_block(entry):
-                if start is not None and key < start:
-                    continue
-                if end is not None and key >= end:
-                    break
-                yield key, value
+        wanted = [
+            e
+            for e in self._index
+            if (end is None or e.first_key < end) and (start is None or e.last_key >= start)
+        ]
+        self.last_blocks_scanned = len(wanted)
+        if not wanted:
+            return
+        base = wanted[0].offset
+        length = wanted[-1].offset + wanted[-1].length - base
+        for key, value in _iter_entries(_read_exact(self._read_range, base, length)):
+            if start is not None and key < start:
+                continue
+            if end is not None and key >= end:
+                break
+            yield key, value
 
     def items(self) -> Iterator[tuple[bytes, Lookup]]:
         """All entries oldest-key → newest-key, including tombstones (compaction)."""
-        for entry in self._index:
-            yield from self._iter_block(entry)
-
-    def _iter_block(self, entry: _BlockIndexEntry) -> Iterator[tuple[bytes, Lookup]]:
-        blob = self._blob
-        off = entry.offset
-        end = entry.offset + entry.length
-        while off < end:
-            key, value, off = _read_entry(blob, off)
-            yield key, value
+        return self.scan()
 
     def _scan_block(self, entry: _BlockIndexEntry, key: bytes) -> Lookup:
-        blob = self._blob
-        off = entry.offset
-        end = entry.offset + entry.length
-        while off < end:
-            k, value, off = _read_entry(blob, off)
+        for k, value in _iter_entries(_read_exact(self._read_range, entry.offset, entry.length)):
             if k == key:
                 return value
             if k > key:  # sorted block; passed the key

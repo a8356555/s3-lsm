@@ -82,6 +82,21 @@ class ObjectStore:
                 raise NotFound(key) from e
             raise
 
+    def get_range(self, key: str, offset: int, length: int) -> bytes:
+        """GET ``length`` bytes starting at ``offset`` (HTTP ``Range``).
+
+        Returns fewer bytes if the object ends inside the range; the caller checks.
+        """
+        try:
+            resp = self._client.get_object(
+                Bucket=self._bucket, Key=key, Range=f"bytes={offset}-{offset + length - 1}"
+            )
+            return resp["Body"].read()
+        except ClientError as e:
+            if self._status(e) == _NOT_FOUND:
+                raise NotFound(key) from e
+            raise
+
     def try_get_with_etag(self, key: str) -> tuple[bytes, str] | None:
         try:
             resp = self._client.get_object(Bucket=self._bucket, Key=key)

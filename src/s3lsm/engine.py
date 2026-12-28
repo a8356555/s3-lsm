@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 from . import wal
+from .cache import ReaderCache
 from .compaction import (
     CompactionStats,
     LeveledStrategy,
@@ -65,7 +66,7 @@ class Engine:
         self._store = ObjectStore(config)
         self._manifests = ManifestStore(self._store, config)
         self._memtable = MemTable()
-        self._reader_cache: dict[str, SSTableReader] = {}
+        self._reader_cache = ReaderCache(config.sstable_metadata_cache_bytes)
         self._wal: wal.WalWriter | None = None  # set in open() when durability on
         self._strategy = (
             LeveledStrategy(config.leveled_l0_max, config.leveled_fanout)
@@ -174,7 +175,7 @@ class Engine:
             if k < meta.min_key or k > meta.max_key:
                 continue  # manifest-level zone-map prune (skip whole SSTable)
             self.last_sstables_read += 1
-            r = self._reader_for(meta.key).lookup(k)
+            r = self._reader_for(meta).lookup(k)
             if r is not None:  # first (newest) source wins
                 return r if isinstance(r, bytes) else None
         return None
@@ -201,7 +202,7 @@ class Engine:
                 if not self._overlaps(meta, s, e):
                     continue
                 self.last_scan_sstables_opened += 1
-                for k, v in self._reader_for(meta.key).scan(s, e):
+                for k, v in self._reader_for(meta).scan(s, e):
                     merged.setdefault(k, v)
 
         for k in sorted(merged):
@@ -242,7 +243,7 @@ class Engine:
         now = _now_iso()
         self._manifests.commit(lambda base: base.with_compaction(input_keys, outputs, now))
         for k in input_keys:  # inputs are obsolete now; drop cached readers
-            self._reader_cache.pop(k, None)
+            self._reader_cache.discard(k)
         self.last_compaction_stats = stats
         return stats
 
@@ -336,10 +337,16 @@ class Engine:
         current = self._manifests.load_current()
         return current[0] if current is not None else None
 
-    def _reader_for(self, sst_key: str) -> SSTableReader:
-        cached = self._reader_cache.get(sst_key)
+    def _reader_for(self, meta: SSTableMeta) -> SSTableReader:
+        """Reader with the SSTable's index and bloom filter loaded; it fetches data
+        blocks with range requests when a lookup or scan needs them."""
+        cached = self._reader_cache.get(meta.key)
         if cached is not None:
             return cached
-        reader = SSTableReader(self._store.get(sst_key))
-        self._reader_cache[sst_key] = reader
+
+        def read_range(offset: int, length: int) -> bytes:
+            return self._store.get_range(meta.key, offset, length)
+
+        reader = SSTableReader.open_ranged(read_range, meta.size_bytes)
+        self._reader_cache.add(meta.key, reader)
         return reader
