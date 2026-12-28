@@ -11,8 +11,9 @@ Requests and bytes are counted in botocore's event hooks, outside the engine, so
 same counter works for every version. "Bytes" are object bytes in GET responses
 (Content-Length), without HTTP headers. Engine.open is not counted.
 
-Counts do not depend on the machine. Latency does: it is repeated, before and after
-take turns, and the spread between runs is reported.
+Counts of gets and compaction do not depend on the machine. Latency and the number of
+commit attempts do: they are repeated, before and after take turns, and the spread
+between runs is reported.
 """
 
 from __future__ import annotations
@@ -380,7 +381,7 @@ def print_report(report: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--baseline", default="6f46930", help='git commit used as "before"')
-    parser.add_argument("--runs", type=int, default=5, help="latency runs per version")
+    parser.add_argument("--runs", type=int, default=6, help="latency runs per version")
     parser.add_argument("--out", type=Path, default=REPO / "docs" / "engine-benchmark.json")
     parser.add_argument("--worker", choices=sorted(WORKERS), help=argparse.SUPPRESS)
     parser.add_argument("args", nargs="*", help=argparse.SUPPRESS)
@@ -399,11 +400,12 @@ def main() -> None:
             sizes = run_worker(src["before"], "load", prefix)
             read_runs: dict[str, list] = {"before": [], "after": []}
             contended: dict[str, list] = {"before": [], "after": []}
-            for i in range(opts.runs):
-                for version in read_runs:
-                    print(f"run {i + 1}/{opts.runs}: {version}", file=sys.stderr)
-                    read_runs[version].append(run_worker(src[version], "reads", prefix))
-                    contended[version].append(run_worker(src[version], "contention", prefix))
+            for name, results in (("reads", read_runs), ("contention", contended)):
+                for i in range(opts.runs):
+                    # Swap the order every run, so neither version always goes second.
+                    for version in ("before", "after") if i % 2 == 0 else ("after", "before"):
+                        print(f"{name} {i + 1}/{opts.runs}: {version}", file=sys.stderr)
+                        results[version].append(run_worker(src[version], name, prefix))
             compactions = []
             for strategy in ("tiered", "leveled"):
                 for seed in (1, 2, 3):
