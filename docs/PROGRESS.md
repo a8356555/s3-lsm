@@ -1,6 +1,6 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-12-27, code at commit `e7408f0`
+> Updated: 2026-12-28, code at commit `0e4963e` (branch `feat/finish-read-path`)
 
 ## Goal
 
@@ -18,9 +18,10 @@ S3 conditional writes and measure what that costs.
 - **Phase A2** (2026-07-14, `e118039`): branches, restore, and a GC guard across branches.
 - **Restore check** (2026-12-27): `restore` and `branch(from_snapshot=…)` refuse a
   snapshot whose SSTables GC has deleted (FINDINGS F-A2-4).
-- **Tests:** 93 collected. 75 run without Docker; 18 need MinIO. All 90 passed on
-  2026-12-27 before the restore check. After it, the 75 passed and the 18 MinIO
-  tests were not re-run. CI runs lint and the full suite.
+- **Read path and benchmark** (2026-12-28): range requests, manifest cache, commit
+  retry limit, `benchmarks/engine_bench.py` (FINDINGS 11–13).
+- **Tests:** 116 collected. 97 run without Docker; 19 need MinIO. All 116 passed on
+  2026-12-28. CI runs lint and the full suite.
 
 ## Decisions
 
@@ -32,7 +33,8 @@ S3 conditional writes and measure what that costs.
 
 ## Not done
 
-Real-S3 measurements, cost figures and engine benchmarks. Full list:
+Real-S3 measurements, cost figures, a block cache, and a fix for two compactions
+running at the same time. Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 
 ## Environment notes

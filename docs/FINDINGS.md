@@ -4,7 +4,7 @@
 > The interpretation paragraphs are design notes derived from the code, the tests and
 > the measurements in this repo. Each one names the file it rests on.
 >
-> Findings 1–4 were measured on **local MinIO**. The crash scan (9–10) and the
+> Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10) and the
 > branching results (A2) use an in-memory model of S3. Nothing here was measured on
 > real S3; see [Limitations](#limitations).
 
@@ -46,10 +46,9 @@ takes 41–44% of the PUT time from p50 to p99.9.
 that does not, so on this setup the CAS adds no visible latency per request. What
 sets the latency of an engine operation is the number of round trips. Without the
 WAL, a flush is one SSTable PUT, a pointer GET, a manifest GET, a manifest PUT and
-the pointer CAS (`Engine.flush`, `ManifestStore.commit`). A `get` reads the pointer
-and the manifest every time, because the engine has no manifest cache
-(`load_current`), plus one whole-object GET for each SSTable not yet in the reader
-cache. These numbers are for 1 KB objects on loopback; larger objects and real
+the pointer CAS (`Engine.flush`, `ManifestStore.commit`); the manifest GET is skipped
+when this engine already holds the manifest the pointer names. The requests of a
+`get` are counted in Finding 11. These numbers are for 1 KB objects on loopback; larger objects and real
 network distance were not measured.
 
 ---
@@ -76,8 +75,8 @@ the others must retry. 2.61× means 8 commits took about 21 CAS attempts; the ot
 13 were rejected. In the engine a lost attempt costs more than in the spike:
 `ManifestStore.commit` re-reads the pointer and the manifest and writes a new
 manifest object before every CAS (`src/s3lsm/manifest.py`), and the manifest of a
-lost attempt stays in the bucket. The loop has no retry limit and no wait between
-attempts. This suits a few writers that commit once per flush, not once per write.
+lost attempt stays in the bucket. The loop has a retry limit and waits between
+attempts; the engine's own numbers with 8 writers are in Finding 12. This suits a few writers that commit once per flush, not once per write.
 With more writers, the first change is a single committer or a batched commit in
 front of the pointer (ADR-0002, reversal conditions), not a different protocol.
 The spike document lists the cost at real-S3 round-trip times as an open risk, so
@@ -112,9 +111,8 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 - **Finding 5 — read pruning.** A key inside an SSTable's range but absent from it is
   answered without scanning a block (`last_bloom_skipped`, `last_blocks_scanned == 0`),
   and a narrow scan opens only overlapping SSTables (`last_scan_sstables_opened`).
-  The engine downloads a whole SSTable object before checking its bloom filter
-  (`Engine._reader_for`, `src/s3lsm/engine.py`), so the bloom filter saves block
-  scans, not requests or bytes. Only the key-range check in the manifest avoids a GET.
+  Since the ranged reads of Finding 11, a skipped block is also a request that is not
+  sent. The key-range check in the manifest avoids opening an SSTable at all.
 - **Finding 6 — compaction.** Tiered and leveled strategies are both implemented and
   switchable. Each job reports `CompactionStats(inputs_read, entries_in, entries_out,
   tombstones_dropped)` (`src/s3lsm/compaction.py`).
@@ -154,18 +152,20 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 | workload | steps | none: ops / crash-points / violations | wal: ops / crash-points / violations |
 |---|---|---|---|
 | put_only | 3 | 5 / 6 / 0 | 13 / 14 / 0 |
-| delete_then_reput | 6 | 15 / 16 / 0 | 27 / 28 / 0 |
-| interleaved_put_delete | 8 | 10 / 11 / 0 | 27 / 28 / 0 |
-| overwrite_same_key | 7 | 25 / 26 / 0 | 37 / 38 / 0 |
-| flushes_trigger_compaction | 10 | 38 / 39 / 0 | 53 / 54 / 0 |
-| compact_then_gc | 8 | 34 / 35 / 0 | 46 / 47 / 0 |
-| resurrection_bait | 12 | 43 / 44 / 0 | 61 / 62 / 0 |
-| **named total** | | **177 crash points, 0 violations** | **271 crash points, 0 violations** |
+| delete_then_reput | 6 | 13 / 14 / 0 | 25 / 26 / 0 |
+| interleaved_put_delete | 8 | 9 / 10 / 0 | 26 / 27 / 0 |
+| overwrite_same_key | 7 | 21 / 22 / 0 | 33 / 34 / 0 |
+| flushes_trigger_compaction | 10 | 31 / 32 / 0 | 46 / 47 / 0 |
+| compact_then_gc | 8 | 28 / 29 / 0 | 40 / 41 / 0 |
+| resurrection_bait | 12 | 35 / 36 / 0 | 53 / 54 / 0 |
+| **named total** | | **149 crash points, 0 violations** | **243 crash points, 0 violations** |
 
-Each count includes one run without a crash, so the 448 points are 434 crashes plus
-14 runs without a crash. Re-counted on 2026-12-27 at commit `e7408f0`, after branching
-added reads to GC, and again after the restore check was added (F-A2-4): every row
-is unchanged, because no scanned workload calls `restore` or `branch`.
+Each count includes one run without a crash, so the 392 points are 378 crashes plus
+14 runs without a crash. Re-counted on 2026-12-28. Before the manifest cache the total
+was 434 crashes (commit `6f46930`, re-run the same day). It is lower because the engine
+now does fewer storage operations, so there are fewer places to crash; the workloads
+are the same. The scanned workloads do no `get` or `scan`, so ranged reads are not
+part of this scan. They write nothing.
 
 Plus hypothesis-generated `put/delete/flush/compact` mixes (40 examples, each
 exhaustively crash-scanned) — 0 violations. The four invariants: ① committed data
@@ -179,7 +179,7 @@ real S3.
 **Interpretation:** The earlier SIGKILL test crashes at one chosen point, after the
 SSTable PUT. The scan removes the choice: it crashes before every storage operation
 of each workload, so an ordering mistake cannot hide at a point nobody picked. Zero
-violations over 434 crashes says the order of operations in flush, compaction, GC
+violations over 378 crashes says the order of operations in flush, compaction, GC
 and WAL retire keeps the four rules for these workloads with one writer. It says
 nothing about concurrent writers, about workloads outside the 7 scripts and the 40
 generated mixes, or about a real store: in the model an operation either happens
@@ -195,18 +195,18 @@ Each of the four invariants is backed by a mutation the scan **actually catches*
 |---|---|---|
 | **I1** committed data present | M1 reorder commit (below) | 16 × I1 `committed key … lost` |
 | **I4** manifest self-consistent | M1 reorder commit (below) | 6 × I4 `CURRENT references missing manifest object …` |
-| **I3** no tombstone resurrection | **M3** force `drop_tombstones=True` on every compaction | **6 × I3** `deleted key b'k' resurrected as live b'v2'` (crash points 38–43); un-mutated control 0 |
+| **I3** no tombstone resurrection | **M3** force `drop_tombstones=True` on every compaction | **5 × I3** `deleted key b'k' resurrected as live b'v2'` (crash points 31–35); un-mutated control 0 |
 | **I2** uncommitted invisible | positive-assertion test (below) | I2 `uncommitted key b'ghost'=b'x' visible` |
 
 - **M1 — reorder commit** (swap `CURRENT` to the new manifest **before** the
   manifest object is written), workload `flushes_trigger_compaction`
-  (`total_ops=38`): **22 violations** = 6 × I4 + 16 × I1. Reverted → 0. A crash
+  (`total_ops=36`): **22 violations** = 6 × I4 + 16 × I1. Reverted → 0. A crash
   between the pointer swap and the object write leaves CURRENT dangling.
 - **M3 — dropped-tombstone resurrection**, workload `resurrection_bait`
-  (`total_ops=43`): dropping tombstones on a **partial** compaction deletes a
+  (`total_ops=35`): dropping tombstones on a **partial** compaction deletes a
   tombstone while an older `k=v2` survives in a non-input L1 SSTable → `k`
   resurrects. The oracle knows `k` is committed-deleted, so it lands as **I3**
-  (not I2/I1) — 6 crash points, clean single-invariant signature. Un-mutated → 0.
+  (not I2/I1) — 5 crash points, clean single-invariant signature. Un-mutated → 0.
 - **I2 — uncommitted-visible** is *structurally unreachable* by a single-threaded
   SUT mutation: recovery is CURRENT-anchored and commit writes **data-before-pointer**,
   so any ordering break surfaces as I4/I1 (that is exactly what M1 shows), never as
@@ -226,7 +226,7 @@ the CAS mutation (M0) cannot be reached by a single-threaded crash scan.
 
 **Interpretation:** A scan that reports zero violations is only useful if it can
 report one. Each rule was checked by breaking the code on purpose: reordering the
-commit gives 22 violations and dropping tombstones early gives 6. M0 is the useful
+commit gives 22 violations and dropping tombstones early gives 5. M0 is the useful
 miss. Removing the CAS changes nothing that a single-writer crash scan can see, so
 this suite cannot guard the CAS. That property is covered by a separate test with
 concurrent writers against MinIO (`tests/test_concurrent_commit.py`). The two test
@@ -316,8 +316,10 @@ On the in-memory store the two new tests failed before the check
 (9 passed); they also assert that a refused call leaves every object in the store
 byte for byte unchanged and the current data readable. Not run against MinIO.
 
-Cost, counted on the in-memory store: one extra LIST per call. `restore` goes from
-5 to 6 store calls, `branch(from_snapshot=…)` from 3 to 4. The LIST covers every
+Cost, counted on the in-memory store: one extra LIST per call. `restore` went from
+5 to 6 store calls, `branch(from_snapshot=…)` from 3 to 4. With the manifest cache
+(Finding 11), `restore` is back to 5 calls when the engine already holds the current
+manifest, and 6 when it does not. The LIST covers every
 object under the SSTable prefix, including obsolete and orphaned ones, so it grows
 with the bucket and not with the snapshot; its latency was not measured.
 
@@ -328,6 +330,120 @@ manifest that names a deleted object. This window is not closed and no test cove
 it. Closing it needs GC and restore to coordinate (for example a retention horizon,
 or GC re-reading branch heads right before each delete), which is not built.
 
+## Engine measurements (2026-12-28)
+
+> Setup: `benchmarks/engine_bench.py` on local MinIO. "Before" is commit `6f46930`,
+> "after" is `0e4963e`. Both read the same objects, written by the "before" version, so
+> the on-disk format did not change. Requests and bytes are counted in botocore's
+> hooks, outside the engine; bytes are object bytes in GET responses. Raw output:
+> [`engine-benchmark.json`](engine-benchmark.json).
+>
+> **Latency here is noisy.** The machine is shared (12 CPUs, 1-minute load 12.6 at the
+> start and 15.2 at the end). Trust the request and byte counts first; they were
+> identical in all 6 runs.
+
+### Finding 11 — ranged reads cut the bytes of a cold get, not the requests
+
+What changed: a `get` reads the end of an SSTable (index, bloom filter, footer), keeps
+the index and bloom filter in a cache limited to 8 MiB, and then reads one block. The
+manifest body is reused while the pointer names the same manifest. The pointer is
+still read on every call.
+
+Data: 60,000 keys, 16-byte keys, 100-byte values. "8 SSTables" have overlapping ranges
+(0.96 MB each); "1 SSTable" is the same data compacted (7.7 MB). Cold = a new engine
+for each get (20 gets). Warm = one engine that has opened every SSTable (200 gets). A
+miss is an absent key inside the key range. Latency is the median of 6 run medians,
+with the lowest and highest run.
+
+| Data | Get | Requests per get | Bytes per get | p50 before, ms (noisy) | p50 after, ms (noisy) |
+|---|---|---|---|---|---|
+| 8 SSTables | cold hit | 7.05 → 8.05 | 4,851,844 → 172,387 | 37.8 (18.7–115.0) | 34.8 (16.6–40.9) |
+| 8 SSTables | cold miss | 10.00 → 10.20 | 7,684,464 → 265,753 | 58.1 (27.4–165.4) | 45.0 (22.5–62.0) |
+| 8 SSTables | warm hit | 2.00 → 2.02 | 2,784 → 4,349 | 5.5 (2.7–15.5) | 4.9 (2.8–7.7) |
+| 8 SSTables | warm miss | 2.00 → 1.05 | 2,784 → 348 | 5.7 (2.7–7.3) | 2.0 (1.2–3.0) |
+| 1 SSTable | cold hit | 3.00 → 5.00 | 7,682,877 → 187,002 | 28.6 (16.3–34.9) | 19.8 (10.7–27.3) |
+| 1 SSTable | cold miss | 3.00 → 4.00 | 7,682,877 → 182,877 | 28.0 (14.4–39.1) | 17.6 (9.0–22.8) |
+| 1 SSTable | warm hit | 2.00 → 2.00 | 1,805 → 4,244 | 5.7 (2.8–7.0) | 5.6 (2.8–7.3) |
+| 1 SSTable | warm miss | 2.00 → 1.00 | 1,805 → 140 | 5.4 (2.6–7.0) | 2.3 (1.2–3.0) |
+
+Total traffic of the first n gets (all hits, random keys) of one new engine:
+
+| Data | n | Requests | Bytes |
+|---|---|---|---|
+| 8 SSTables | 1 | 4 → 5 | 1,923,204 → 72,445 |
+| 8 SSTables | 100 | 208 → 213 | 7,960,080 → 705,907 |
+| 8 SSTables | 1000 | 2,008 → 2,040 | 10,465,680 → 4,620,682 |
+| 1 SSTable | 1 | 3 → 5 | 7,682,877 → 187,002 |
+| 1 SSTable | 100 | 201 → 203 | 7,861,572 → 607,158 |
+| 1 SSTable | 1000 | 2,001 → 2,003 | 9,486,072 → 4,426,758 |
+
+SSTable bytes kept in memory after the warm gets (encoded size): 7.68 MB → 0.18 MB in
+both layouts. Before, this had no limit.
+
+**Interpretation:**
+
+- **Better:** cold gets read 28–42 times fewer bytes, a warm miss needs one request
+  instead of two, and memory use has a limit.
+- **Not better:** a cold get needs the same number of requests or more, because the
+  metadata and the block are now separate requests. When the metadata is larger than
+  the 32 KiB first read (the 7.7 MB SSTable has 181 KB of it), one more is needed.
+- **Worse:** a warm hit reads more bytes than before (about 4.3 KB against 1.8–2.8 KB).
+  Before, the whole SSTable was already in memory and only the manifest was read again.
+  Now the manifest is reused but the block is fetched every time, because blocks are
+  not cached. Warm-hit latency shows no clear change (an earlier set of 5 runs, with
+  "after" always second, had it slower on 8 SSTables: 3.6 → 6.7 ms). For a small data set that fits in
+  memory and is read many times, the old behaviour costs fewer bytes in the long run.
+- Repeated scans pay the same price: a scan now fetches its blocks again each time,
+  with one request per SSTable. Scans were not benchmarked.
+
+### Finding 12 — commit retry with a limit and random waits
+
+What changed: `ManifestStore.commit` stops after 10 lost swaps with
+`CommitRetriesExhausted`, and waits a random time (up to 50 ms, doubling, at most 2 s)
+before each retry. After a failed flush, committed data stays readable and the batch
+stays in the MemTable and in the WAL (`tests/test_commit_retry.py`).
+
+8 writers flush at the same moment, one commit each, 20 rounds per run, 6 runs. These
+numbers depend on timing, so they are noisy. Ranges are over the 6 runs.
+
+| | Before | After |
+|---|---|---|
+| Attempts per commit | 2.96–3.50 | 2.36–2.63 |
+| Time for all 8 to commit, median round | 257–397 ms | 291–452 ms |
+| Time for all 8 to commit, slowest round | 407–469 ms | 604–985 ms |
+| Commits that gave up | 0 of 960 (no limit existed) | 0 of 960 |
+
+**Interpretation:** the waits remove about a quarter of the attempts, and each attempt
+saved is one manifest object less left in the bucket. They do **not** make the group
+faster: the median round is about the same and the slowest round is slower, because a
+writer can wait while the pointer is free. The limit of 10 was enough for 8 writers
+here; more writers were not tested. The numbers include the manifest cache.
+
+### Finding 13 — tiered compaction writes less, leveled reads less on a cold miss
+
+60 flushes of 2,000 random overwrites over 20,000 keys (100-byte values), compacting
+after each flush until nothing is due, default settings, 3 seeds. Write amplification =
+SSTable bytes written ÷ SSTable bytes flushed. Gets run after every flush: 10 hits and
+10 misses with one long-lived reader (warm), one of each with a new engine (cold).
+
+| | Tiered | Leveled |
+|---|---|---|
+| Write amplification | 2.28–2.29 | 3.27 |
+| Compactions / SSTables read by them | 18 / 72 | 15 / 74 |
+| Live SSTables, mean / max | 4.40 / 8 | 2.45 / 4 |
+| Requests per warm hit / miss | 2.22–2.23 / 1.03–1.04 | 2.23–2.24 / 1.02 |
+| Requests per cold hit | 5.93–6.43 | 5.82–5.98 |
+| Requests per cold miss | 7.85–7.90 | 5.33–5.37 |
+| Bytes per cold miss | 173,057–173,587 | 105,328–105,572 |
+
+**Interpretation:** with the metadata cached, the strategy hardly changes the requests
+of a get, because the bloom filter rules out most SSTables without a request. The
+difference shows when a reader starts with an empty cache. This is about the simplified
+strategies in this repo: leveled merges level 0 into a single level-1 file and rewrites
+that whole file each time, so its write amplification grows with the data size. One data
+size and one workload were measured. Warm gets are above 2 and 1 requests because the
+reader loads the new manifest and new SSTable metadata after each flush.
+
 ## Limitations
 
 What was **not** done, in one place:
@@ -336,21 +452,31 @@ What was **not** done, in one place:
   S3 were not compared.
 - **No cost figures.** The planned curve of cost per million writes against flush
   batch size was not measured.
-- **No engine benchmarks.** Not measured: read and write amplification of tiered vs
-  leveled compaction, I/O saved by pruning, storage held by the GC grace window, and a
-  comparison with the earlier local-disk LSM tree.
+- **Engine benchmarks are small and local.** One key and value size, up to 7.7 MB of
+  data, on a shared machine (Findings 11–13). Not measured: range scans, the cost of
+  the WAL, storage held by the GC grace window, and a comparison with the earlier
+  local-disk LSM tree.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
   together with branches or restore is not tested.
+- **Two compactions at the same time can bring back a deleted key.** If another
+  process deletes a key and finishes a full compaction (which drops the delete marker)
+  while this one is still merging an older version of that key, this one's commit adds
+  the old value again. `Manifest.with_compaction` does not check on a retry that its
+  inputs are still live. Reproduced by hand on the in-memory store on 2026-12-28, at
+  `6f46930` and now. Not fixed; run compaction from one process only.
 - **Orphans are not cleaned up.** GC deletes only the compaction inputs listed as
-  obsolete. Objects left by a crash or a lost commit race stay in the bucket.
+  obsolete. Objects left by a crash or a lost commit race stay in the bucket. A flush
+  that gives up also leaves its SSTable, and the next flush writes a new one.
 - **GC is manual.** Nothing in `src/` calls `collect_garbage`; the caller has to.
-- **Commit retry is unbounded.** `ManifestStore.commit` retries without a limit and
-  without waiting between attempts (`src/s3lsm/manifest.py`).
-- **No manifest cache.** Every `get` and `scan` reads the pointer and the manifest
-  again (`ManifestStore.load_current`).
-- **Whole-object reads.** The engine downloads a whole SSTable before it looks at
-  the bloom filter or the block index (`Engine._reader_for`); see Finding 5.
+- **A `put` can raise when an automatic flush gives up.** The value is already in the
+  MemTable (and in the WAL, if it is on), so it is not lost, but the MemTable keeps
+  growing until a flush succeeds.
+- **No block cache.** Every hit that is not in the MemTable fetches its block again,
+  so a warm hit reads more bytes than before ranged reads (Finding 11).
+- **The pointer is read on every `get` and `scan`.** This is on purpose, so that
+  readers see new commits. It costs one request each time.
+- **Compaction still downloads whole SSTables.** It needs every entry.
 - **Restore checks its target, but not atomically.** `restore` and
   `branch(from_snapshot=…)` refuse a snapshot whose SSTables are gone, but a GC
   running at the same moment can still delete one between the check and the commit.

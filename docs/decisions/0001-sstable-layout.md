@@ -55,8 +55,9 @@ spending budget on a columnar encoder.
   inside a block.
 - **Cost.** No per-column compression and no way to read part of a value.
 - **Where the code differs from Option A above.** Option A says one small object
-  range answers a key. The engine does not issue range requests: it downloads the
-  whole SSTable and searches it in memory (`Engine._reader_for`,
-  `src/s3lsm/engine.py`). Today the block index saves scanning, not bytes
-  transferred.
+  range answers a key. That is true once the SSTable's index and bloom filter are
+  cached; the first read of an SSTable needs one or two more requests for them
+  (`SSTableReader.open_ranged`, `src/s3lsm/sstable.py`). Until 2026-12-28 the engine
+  downloaded whole SSTables. The layout did not have to change: the footer is at the
+  end and the manifest already stores each object's size.
 - **When to change.** See the reversal conditions above.

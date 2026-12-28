@@ -59,8 +59,8 @@ swapped with `If-Match` (`If-None-Match:*` to bootstrap).**
   `manifest/{seq}-{uuid}.json`, then swaps `CURRENT` with a conditional write. On a
   conflict it reloads, applies the change again and retries
   (`src/s3lsm/manifest.py`).
-- **Fixed read path.** A reader finds the current state with two GETs, pointer then
-  manifest. The pointer-free alternative needs a LIST to find the newest manifest.
+- **Fixed read path.** A reader finds the current state with at most two GETs, pointer
+  then manifest. The pointer-free alternative needs a LIST to find the newest manifest.
 - **A lost or interrupted commit cannot damage anything.** Every manifest has its
   own key, so a writer that loses the race, or crashes between the manifest PUT
   and the pointer swap, leaves one unreferenced object and nothing else. The
@@ -68,9 +68,11 @@ swapped with `If-Match` (`If-None-Match:*` to bootstrap).**
   crash scan (FINDINGS, Finding 10, M1).
 - **Old manifests stay in place.** Branches and restore (ADR-0005) were later built
   on this without changing the commit loop.
-- **Cost.** Every `get` pays the two GETs, because no manifest cache is built. All
+- **Cost.** Every `get` reads the pointer; the manifest is read again only when the
+  pointer names one the engine does not hold (one-entry cache, added 2026-12-28). All
   writers queue on one pointer: 2.61× attempts at 8 writers in the spike. A
   rejected CAS is cheaper than a successful one (6.85 vs 9.70 ms p50), but an
   engine retry also re-reads the pointer and manifest and writes a new manifest.
-  The retry loop has no limit and no backoff. Orphan manifests are never deleted
+  Since 2026-12-28 the loop stops after 10 attempts and waits a random time between
+  them (FINDINGS, Finding 12). Orphan manifests are never deleted
   (ADR-0003).
