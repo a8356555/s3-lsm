@@ -1,6 +1,6 @@
 {
   "store": "in-memory model of S3 (tests/crash/faulty_store.py), not MinIO",
-  "src_commit": "b4ca2cb",
+  "src_commit": "93b6671",
   "before_commit": "0380162",
   "e1_lost_updates": {
     "rounds": 100,
@@ -209,6 +209,7 @@
         "wal_batch_size": null,
         "wal_objects": 0,
         "wal_bytes": 0,
+        "wal_puts_per_million_writes": 0,
         "storage_requests": 1,
         "crashes": 2,
         "most_acknowledged_writes_lost": 1000,
@@ -222,6 +223,7 @@
         "wal_batch_size": 1,
         "wal_objects": 1000,
         "wal_bytes": 258000,
+        "wal_puts_per_million_writes": 1000000,
         "storage_requests": 1004,
         "crashes": 1005,
         "most_acknowledged_writes_lost": 0,
@@ -235,6 +237,7 @@
         "wal_batch_size": 10,
         "wal_objects": 100,
         "wal_bytes": 249900,
+        "wal_puts_per_million_writes": 100000,
         "storage_requests": 104,
         "crashes": 105,
         "most_acknowledged_writes_lost": 9,
@@ -248,6 +251,7 @@
         "wal_batch_size": 100,
         "wal_objects": 10,
         "wal_bytes": 249090,
+        "wal_puts_per_million_writes": 10000,
         "storage_requests": 14,
         "crashes": 15,
         "most_acknowledged_writes_lost": 99,
@@ -261,6 +265,7 @@
         "wal_batch_size": 1000,
         "wal_objects": 1,
         "wal_bytes": 249009,
+        "wal_puts_per_million_writes": 1000,
         "storage_requests": 5,
         "crashes": 6,
         "most_acknowledged_writes_lost": 999,
@@ -283,54 +288,54 @@
           "stage": "loaded",
           "compactions_run": 0,
           "scan_requests": 10,
-          "scan_bytes": 769342,
+          "scan_bytes": 769343,
           "scan_rows": 5000,
           "scan_sstables_opened": 4,
           "live_sstables": 4,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 2320000,
-          "bucket_bytes": 4631339,
+          "bucket_bytes": 4631342,
           "bucket_over_live": 1.996,
           "bytes_live_sstables": 2563070,
           "bytes_obsolete_sstables": 2050792,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 17379,
+          "bytes_manifests": 17382,
           "manifest_objects": 12
         },
         {
           "stage": "after the deletes",
           "compactions_run": 0,
           "scan_requests": 16,
-          "scan_bytes": 961738,
+          "scan_bytes": 961739,
           "scan_rows": 500,
           "scan_sstables_opened": 7,
           "live_sstables": 7,
           "tombstones_in_live_sstables": 4500,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 4759888,
+          "bucket_bytes": 4759894,
           "bucket_over_live": 2.647,
           "bytes_live_sstables": 2683028,
           "bytes_obsolete_sstables": 2050792,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 25970,
+          "bytes_manifests": 25976,
           "manifest_objects": 15
         },
         {
           "stage": "after normal compaction",
           "compactions_run": 1,
           "scan_requests": 8,
-          "scan_bytes": 728141,
+          "scan_bytes": 728142,
           "scan_rows": 500,
           "scan_sstables_opened": 3,
           "live_sstables": 3,
           "tombstones_in_live_sstables": 4500,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 5274748,
+          "bucket_bytes": 5274755,
           "bucket_over_live": 2.934,
           "bytes_live_sstables": 2562601,
           "bytes_obsolete_sstables": 2683448,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 28601,
+          "bytes_manifests": 28608,
           "manifest_objects": 16
         },
         {
@@ -343,12 +348,12 @@
           "live_sstables": 1,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 7263384,
+          "bucket_bytes": 7263391,
           "bucket_over_live": 4.04,
           "bytes_live_sstables": 1986200,
           "bytes_obsolete_sstables": 5246049,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 31037,
+          "bytes_manifests": 31044,
           "manifest_objects": 17
         },
         {
@@ -361,12 +366,12 @@
           "live_sstables": 1,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 2017833,
+          "bucket_bytes": 2017840,
           "bucket_over_live": 1.122,
           "bytes_live_sstables": 1986200,
           "bytes_obsolete_sstables": 0,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 31535,
+          "bytes_manifests": 31542,
           "manifest_objects": 18
         }
       ],
@@ -375,36 +380,36 @@
           "stage": "loaded",
           "compactions_run": 0,
           "scan_requests": 9,
-          "scan_bytes": 751967,
+          "scan_bytes": 751968,
           "scan_rows": 5000,
           "scan_sstables_opened": 3,
           "live_sstables": 3,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 2320000,
-          "bucket_bytes": 5655938,
+          "bucket_bytes": 5655941,
           "bucket_over_live": 2.438,
           "bytes_live_sstables": 2562957,
           "bytes_obsolete_sstables": 3075978,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 16905,
+          "bytes_manifests": 16908,
           "manifest_objects": 12
         },
         {
           "stage": "after the deletes",
           "compactions_run": 0,
           "scan_requests": 15,
-          "scan_bytes": 944363,
+          "scan_bytes": 944364,
           "scan_rows": 500,
           "scan_sstables_opened": 6,
           "live_sstables": 6,
           "tombstones_in_live_sstables": 4500,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 5784013,
+          "bucket_bytes": 5784019,
           "bucket_over_live": 3.217,
           "bytes_live_sstables": 2682915,
           "bytes_obsolete_sstables": 3075978,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 25022,
+          "bytes_manifests": 25028,
           "manifest_objects": 15
         },
         {
@@ -417,12 +422,12 @@
           "live_sstables": 1,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 7772528,
+          "bucket_bytes": 7772534,
           "bucket_over_live": 4.323,
           "bytes_live_sstables": 1986200,
           "bytes_obsolete_sstables": 5758893,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 27337,
+          "bytes_manifests": 27343,
           "manifest_objects": 16
         },
         {
@@ -435,12 +440,12 @@
           "live_sstables": 1,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 9761164,
+          "bucket_bytes": 9761170,
           "bucket_over_live": 5.429,
           "bytes_live_sstables": 1986200,
           "bytes_obsolete_sstables": 7745093,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 29773,
+          "bytes_manifests": 29779,
           "manifest_objects": 17
         },
         {
@@ -453,16 +458,490 @@
           "live_sstables": 1,
           "tombstones_in_live_sstables": 0,
           "live_key_plus_value_bytes": 1798000,
-          "bucket_bytes": 2016569,
+          "bucket_bytes": 2016575,
           "bucket_over_live": 1.122,
           "bytes_live_sstables": 1986200,
           "bytes_obsolete_sstables": 0,
           "bytes_orphan_sstables": 0,
-          "bytes_manifests": 30271,
+          "bytes_manifests": 30277,
           "manifest_objects": 18
         }
       ]
     }
+  },
+  "e5_small_files": {
+    "rows": 10000,
+    "key_plus_value_bytes": 1160000,
+    "gets": 20,
+    "cells": [
+      {
+        "compaction": false,
+        "rows_per_flush": 10,
+        "before_gc": {
+          "live_sstables": 1000,
+          "live_sstable_bytes": 1374000,
+          "sstable_objects": 1000,
+          "manifest_objects": 1000,
+          "manifest_bytes": 138752237,
+          "current_manifest_bytes": 277111,
+          "bucket_bytes": 140126337,
+          "scan_requests": 192,
+          "scan_bytes": 526871,
+          "scan_sstables_opened": 95,
+          "get_requests_mean": 375.85,
+          "get_requests_min_max": [
+            4,
+            890
+          ],
+          "get_bytes_mean": 789111
+        },
+        "sstables_deleted_by_gc": 0,
+        "after_gc": {
+          "live_sstables": 1000,
+          "live_sstable_bytes": 1374000,
+          "sstable_objects": 1000,
+          "manifest_objects": 1000,
+          "manifest_bytes": 138752237,
+          "current_manifest_bytes": 277111,
+          "bucket_bytes": 140126337,
+          "scan_requests": 192,
+          "scan_bytes": 526871,
+          "scan_sstables_opened": 95,
+          "get_requests_mean": 375.85,
+          "get_requests_min_max": [
+            4,
+            890
+          ],
+          "get_bytes_mean": 789111
+        }
+      },
+      {
+        "compaction": false,
+        "rows_per_flush": 100,
+        "before_gc": {
+          "live_sstables": 100,
+          "live_sstable_bytes": 1292400,
+          "sstable_objects": 100,
+          "manifest_objects": 100,
+          "manifest_bytes": 1424585,
+          "current_manifest_bytes": 28009,
+          "bucket_bytes": 2717084,
+          "scan_requests": 122,
+          "scan_bytes": 1051288,
+          "scan_sstables_opened": 60,
+          "get_requests_mean": 50.1,
+          "get_requests_min_max": [
+            4,
+            97
+          ],
+          "get_bytes_mean": 625126
+        },
+        "sstables_deleted_by_gc": 0,
+        "after_gc": {
+          "live_sstables": 100,
+          "live_sstable_bytes": 1292400,
+          "sstable_objects": 100,
+          "manifest_objects": 100,
+          "manifest_bytes": 1424585,
+          "current_manifest_bytes": 28009,
+          "bucket_bytes": 2717084,
+          "scan_requests": 122,
+          "scan_bytes": 1051288,
+          "scan_sstables_opened": 60,
+          "get_requests_mean": 50.1,
+          "get_requests_min_max": [
+            4,
+            97
+          ],
+          "get_bytes_mean": 625126
+        }
+      },
+      {
+        "compaction": false,
+        "rows_per_flush": 1000,
+        "before_gc": {
+          "live_sstables": 10,
+          "live_sstable_bytes": 1282310,
+          "sstable_objects": 10,
+          "manifest_objects": 10,
+          "manifest_bytes": 17453,
+          "current_manifest_bytes": 3007,
+          "bucket_bytes": 1299861,
+          "scan_requests": 22,
+          "scan_bytes": 372075,
+          "scan_sstables_opened": 10,
+          "get_requests_mean": 8.2,
+          "get_requests_min_max": [
+            4,
+            14
+          ],
+          "get_bytes_mean": 173332
+        },
+        "sstables_deleted_by_gc": 0,
+        "after_gc": {
+          "live_sstables": 10,
+          "live_sstable_bytes": 1282310,
+          "sstable_objects": 10,
+          "manifest_objects": 10,
+          "manifest_bytes": 17453,
+          "current_manifest_bytes": 3007,
+          "bucket_bytes": 1299861,
+          "scan_requests": 22,
+          "scan_bytes": 372075,
+          "scan_sstables_opened": 10,
+          "get_requests_mean": 8.2,
+          "get_requests_min_max": [
+            4,
+            14
+          ],
+          "get_bytes_mean": 173332
+        }
+      },
+      {
+        "compaction": false,
+        "rows_per_flush": 10000,
+        "before_gc": {
+          "live_sstables": 1,
+          "live_sstable_bytes": 1281486,
+          "sstable_objects": 1,
+          "manifest_objects": 1,
+          "manifest_bytes": 452,
+          "current_manifest_bytes": 452,
+          "bucket_bytes": 1282035,
+          "scan_requests": 4,
+          "scan_bytes": 49833,
+          "scan_sstables_opened": 1,
+          "get_requests_mean": 4.0,
+          "get_requests_min_max": [
+            4,
+            4
+          ],
+          "get_bytes_mean": 37446
+        },
+        "sstables_deleted_by_gc": 0,
+        "after_gc": {
+          "live_sstables": 1,
+          "live_sstable_bytes": 1281486,
+          "sstable_objects": 1,
+          "manifest_objects": 1,
+          "manifest_bytes": 452,
+          "current_manifest_bytes": 452,
+          "bucket_bytes": 1282035,
+          "scan_requests": 4,
+          "scan_bytes": 49833,
+          "scan_sstables_opened": 1,
+          "get_requests_mean": 4.0,
+          "get_requests_min_max": [
+            4,
+            4
+          ],
+          "get_bytes_mean": 37446
+        }
+      },
+      {
+        "compaction": true,
+        "rows_per_flush": 10,
+        "before_gc": {
+          "live_sstables": 10,
+          "live_sstable_bytes": 1282177,
+          "sstable_objects": 1330,
+          "manifest_objects": 1330,
+          "manifest_bytes": 109047299,
+          "current_manifest_bytes": 162740,
+          "bucket_bytes": 115217868,
+          "scan_requests": 20,
+          "scan_bytes": 427617,
+          "scan_sstables_opened": 9,
+          "get_requests_mean": 10.65,
+          "get_requests_min_max": [
+            4,
+            14
+          ],
+          "get_bytes_mean": 341624
+        },
+        "sstables_deleted_by_gc": 1320,
+        "after_gc": {
+          "live_sstables": 10,
+          "live_sstable_bytes": 1282177,
+          "sstable_objects": 10,
+          "manifest_objects": 1331,
+          "manifest_bytes": 109050317,
+          "current_manifest_bytes": 3018,
+          "bucket_bytes": 110332594,
+          "scan_requests": 20,
+          "scan_bytes": 267895,
+          "scan_sstables_opened": 9,
+          "get_requests_mean": 10.65,
+          "get_requests_min_max": [
+            4,
+            14
+          ],
+          "get_bytes_mean": 181902
+        }
+      },
+      {
+        "compaction": true,
+        "rows_per_flush": 100,
+        "before_gc": {
+          "live_sstables": 4,
+          "live_sstable_bytes": 1281697,
+          "sstable_objects": 132,
+          "manifest_objects": 132,
+          "manifest_bytes": 1195969,
+          "current_manifest_bytes": 16828,
+          "bucket_bytes": 5823213,
+          "scan_requests": 10,
+          "scan_bytes": 168644,
+          "scan_sstables_opened": 4,
+          "get_requests_mean": 6.15,
+          "get_requests_min_max": [
+            4,
+            7
+          ],
+          "get_bytes_mean": 124275
+        },
+        "sstables_deleted_by_gc": 128,
+        "after_gc": {
+          "live_sstables": 4,
+          "live_sstable_bytes": 1281697,
+          "sstable_objects": 4,
+          "manifest_objects": 133,
+          "manifest_bytes": 1197307,
+          "current_manifest_bytes": 1338,
+          "bucket_bytes": 2479103,
+          "scan_requests": 10,
+          "scan_bytes": 153154,
+          "scan_sstables_opened": 4,
+          "get_requests_mean": 6.15,
+          "get_requests_min_max": [
+            4,
+            7
+          ],
+          "get_bytes_mean": 108785
+        }
+      },
+      {
+        "compaction": true,
+        "rows_per_flush": 1000,
+        "before_gc": {
+          "live_sstables": 4,
+          "live_sstable_bytes": 1281760,
+          "sstable_objects": 12,
+          "manifest_objects": 12,
+          "manifest_bytes": 17371,
+          "current_manifest_bytes": 2305,
+          "bucket_bytes": 2325077,
+          "scan_requests": 10,
+          "scan_bytes": 154120,
+          "scan_sstables_opened": 4,
+          "get_requests_mean": 5.95,
+          "get_requests_min_max": [
+            4,
+            8
+          ],
+          "get_bytes_mean": 101766
+        },
+        "sstables_deleted_by_gc": 8,
+        "after_gc": {
+          "live_sstables": 4,
+          "live_sstable_bytes": 1281760,
+          "sstable_objects": 4,
+          "manifest_objects": 13,
+          "manifest_bytes": 18706,
+          "current_manifest_bytes": 1335,
+          "bucket_bytes": 1300564,
+          "scan_requests": 10,
+          "scan_bytes": 153150,
+          "scan_sstables_opened": 4,
+          "get_requests_mean": 5.95,
+          "get_requests_min_max": [
+            4,
+            8
+          ],
+          "get_bytes_mean": 100796
+        }
+      },
+      {
+        "compaction": true,
+        "rows_per_flush": 10000,
+        "before_gc": {
+          "live_sstables": 1,
+          "live_sstable_bytes": 1281486,
+          "sstable_objects": 1,
+          "manifest_objects": 1,
+          "manifest_bytes": 452,
+          "current_manifest_bytes": 452,
+          "bucket_bytes": 1282035,
+          "scan_requests": 4,
+          "scan_bytes": 49833,
+          "scan_sstables_opened": 1,
+          "get_requests_mean": 4.0,
+          "get_requests_min_max": [
+            4,
+            4
+          ],
+          "get_bytes_mean": 37446
+        },
+        "sstables_deleted_by_gc": 0,
+        "after_gc": {
+          "live_sstables": 1,
+          "live_sstable_bytes": 1281486,
+          "sstable_objects": 1,
+          "manifest_objects": 1,
+          "manifest_bytes": 452,
+          "current_manifest_bytes": 452,
+          "bucket_bytes": 1282035,
+          "scan_requests": 4,
+          "scan_bytes": 49833,
+          "scan_sstables_opened": 1,
+          "get_requests_mean": 4.0,
+          "get_requests_min_max": [
+            4,
+            4
+          ],
+          "get_bytes_mean": 37446
+        }
+      }
+    ]
+  },
+  "e6_key_order": {
+    "events": 20000,
+    "customers": 100,
+    "per_flush": 2000,
+    "cells": [
+      {
+        "compaction": false,
+        "layout": "time first",
+        "question": "last 1% of time",
+        "uses_a_key_range": true,
+        "rows_found": 200,
+        "sstables_opened": 1,
+        "live_sstables": 10,
+        "requests": 4,
+        "bytes": 58777
+      },
+      {
+        "compaction": false,
+        "layout": "time first",
+        "question": "one customer",
+        "uses_a_key_range": false,
+        "rows_found": 204,
+        "sstables_opened": 10,
+        "live_sstables": 10,
+        "requests": 22,
+        "bytes": 2632905
+      },
+      {
+        "compaction": false,
+        "layout": "customer first",
+        "question": "last 1% of time",
+        "uses_a_key_range": false,
+        "rows_found": 200,
+        "sstables_opened": 10,
+        "live_sstables": 10,
+        "requests": 22,
+        "bytes": 2632905
+      },
+      {
+        "compaction": false,
+        "layout": "customer first",
+        "question": "one customer",
+        "uses_a_key_range": true,
+        "rows_found": 204,
+        "sstables_opened": 10,
+        "live_sstables": 10,
+        "requests": 22,
+        "bytes": 401113
+      },
+      {
+        "compaction": false,
+        "layout": "random id",
+        "question": "last 1% of time",
+        "uses_a_key_range": false,
+        "rows_found": 200,
+        "sstables_opened": 10,
+        "live_sstables": 10,
+        "requests": 22,
+        "bytes": 2693105
+      },
+      {
+        "compaction": false,
+        "layout": "random id",
+        "question": "one customer",
+        "uses_a_key_range": false,
+        "rows_found": 204,
+        "sstables_opened": 10,
+        "live_sstables": 10,
+        "requests": 22,
+        "bytes": 2693105
+      },
+      {
+        "compaction": true,
+        "layout": "time first",
+        "question": "last 1% of time",
+        "uses_a_key_range": true,
+        "rows_found": 200,
+        "sstables_opened": 1,
+        "live_sstables": 4,
+        "requests": 4,
+        "bytes": 58147
+      },
+      {
+        "compaction": true,
+        "layout": "time first",
+        "question": "one customer",
+        "uses_a_key_range": false,
+        "rows_found": 204,
+        "sstables_opened": 4,
+        "live_sstables": 4,
+        "requests": 10,
+        "bytes": 2435659
+      },
+      {
+        "compaction": true,
+        "layout": "customer first",
+        "question": "last 1% of time",
+        "uses_a_key_range": false,
+        "rows_found": 200,
+        "sstables_opened": 4,
+        "live_sstables": 4,
+        "requests": 10,
+        "bytes": 2435659
+      },
+      {
+        "compaction": true,
+        "layout": "customer first",
+        "question": "one customer",
+        "uses_a_key_range": true,
+        "rows_found": 204,
+        "sstables_opened": 4,
+        "live_sstables": 4,
+        "requests": 10,
+        "bytes": 174867
+      },
+      {
+        "compaction": true,
+        "layout": "random id",
+        "question": "last 1% of time",
+        "uses_a_key_range": false,
+        "rows_found": 200,
+        "sstables_opened": 4,
+        "live_sstables": 4,
+        "requests": 10,
+        "bytes": 2495771
+      },
+      {
+        "compaction": true,
+        "layout": "random id",
+        "question": "one customer",
+        "uses_a_key_range": false,
+        "rows_found": 204,
+        "sstables_opened": 4,
+        "live_sstables": 4,
+        "requests": 10,
+        "bytes": 2495771
+      }
+    ]
   },
   "e3_minio_cross_check": {
     "wal_batch_size": 10,
