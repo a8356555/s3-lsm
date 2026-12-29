@@ -2,6 +2,7 @@
 
     docker compose up -d --wait
     ./.venv/bin/python benchmarks/engine_bench.py
+    ./.venv/bin/python benchmarks/engine_bench.py --counts-only   # no latency, a few minutes
 
 Compares two versions of src/: "before" (a git commit, extracted to a temporary
 directory) and "after" (this working tree). Each version reads objects that it wrote
@@ -340,6 +341,18 @@ def merge_reads(runs: list[dict]) -> dict:
     return merged
 
 
+def _without_latency(value):
+    """The report without everything that depends on the machine."""
+    if isinstance(value, dict):
+        machine = ("contention", "machine_load_1min_start_end", "cpus")
+        return {
+            k: _without_latency(v)
+            for k, v in value.items()
+            if k not in machine and not k.startswith(("p50_ms", "p95_ms"))
+        }
+    return [_without_latency(v) for v in value] if isinstance(value, list) else value
+
+
 def print_report(report: dict) -> None:
     before, after = report["reads"]["before"], report["reads"]["after"]
     print("\n| data | get | requests before → after | bytes before → after "
@@ -384,12 +397,20 @@ def main() -> None:
     parser.add_argument("--baseline", default="6f46930", help='git commit used as "before"')
     parser.add_argument("--runs", type=int, default=6, help="latency runs per version")
     parser.add_argument("--out", type=Path, default=REPO / "docs" / "engine-benchmark.json")
+    parser.add_argument(
+        "--counts-only",
+        action="store_true",
+        help="one run, no contention, no latency in the output (docs/engine-counts.json)",
+    )
     parser.add_argument("--worker", choices=sorted(WORKERS), help=argparse.SUPPRESS)
     parser.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     opts = parser.parse_args()
     if opts.worker:
         worker_main(opts.worker, opts.args)
         return
+
+    if opts.counts_only:
+        opts.runs, opts.out = 1, REPO / "docs" / "engine-counts.json"
 
     prefix = f"bench-{uuid.uuid4().hex[:8]}"
     load_start = os.getloadavg()[0]
@@ -402,6 +423,8 @@ def main() -> None:
             read_runs: dict[str, list] = {"before": [], "after": []}
             contended: dict[str, list] = {"before": [], "after": []}
             for name, results in (("reads", read_runs), ("contention", contended)):
+                if opts.counts_only and name == "contention":
+                    continue
                 for i in range(opts.runs):
                     # Swap the order every run, so neither version always goes second.
                     for version in ("before", "after") if i % 2 == 0 else ("after", "before"):
@@ -429,6 +452,10 @@ def main() -> None:
         "compaction": compactions,
         "contention": contended,
     }
+    if opts.counts_only:
+        report = _without_latency(report)
+        opts.out.write_text(json.dumps(report, indent=1) + "\n")
+        return
     opts.out.write_text(json.dumps(report, indent=1) + "\n")
     print_report(report)
 
