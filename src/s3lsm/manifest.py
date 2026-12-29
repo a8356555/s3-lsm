@@ -143,8 +143,9 @@ class Manifest:
     ) -> Manifest:
         """Swap input SSTables for compaction outputs; inputs go to ``obsolete``.
 
-        Outputs keep the created_seq the executor stamped (max of the inputs) so
-        they do not wrongly shadow fresher data in non-input SSTables.
+        Outputs get created_seq = the new seq, like a flush: they hold data that came
+        from the level above, so they are the newest files of their level. They cannot
+        hide newer data on a lower level, because the level counts first.
 
         Raises ``StaleCompaction`` if any input is no longer live, or if a file is live
         now that ``planned_on`` did not list and that is not a later flush. A restore can
@@ -171,7 +172,7 @@ class Manifest:
         return replace(
             self,
             seq=self.seq + 1,
-            sstables=(*remaining, *outputs),
+            sstables=(*remaining, *(replace(s, created_seq=self.seq + 1) for s in outputs)),
             obsolete=new_obsolete,
             created_at=now,
         )

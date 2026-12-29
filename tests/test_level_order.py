@@ -75,15 +75,16 @@ def test_a_push_to_level_2_does_not_hide_a_newer_file_on_level_1(newest):
     assert dict(engine.scan()).get(b"t") == want
 
 
-def _run_random(seed: int, config: EngineConfig, flushes: int = 150) -> int:
+def _run_random(seed: int, configs: list[EngineConfig], flushes: int = 150) -> int:
     """Random puts and deletes in narrow key windows, compacting after each flush.
-    After every flush a scan, and at the end a get of every key, must equal a dict.
-    Returns the deepest level reached."""
+    ``configs`` take turns, 10 flushes each. After every flush a scan, and at the end a
+    get of every key, must equal a dict. Returns the deepest level reached."""
     rng = random.Random(seed)
     truth: dict[bytes, bytes] = {}
     deepest = 0
-    engine = Engine.open(config)
+    engines = [Engine.open(c) for c in configs]
     for flush in range(flushes):
+        engine = engines[flush // 10 % len(engines)]
         base = rng.randrange(960)
         batch: dict[str, str | None] = {}
         for op in range(20):
@@ -108,7 +109,14 @@ def _run_random(seed: int, config: EngineConfig, flushes: int = 150) -> int:
 @pytest.mark.parametrize("seed", range(20))
 @pytest.mark.parametrize("config", [LEVELED, TIERED], ids=["leveled", "tiered"])
 def test_reads_equal_a_dict_after_many_compactions(config, seed):
-    assert _run_random(seed, config) >= 2
+    assert _run_random(seed, [config]) >= 2
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_reads_equal_a_dict_when_the_strategy_changes(seed):
+    """The strategy is a config value, so the same bucket can be opened with the other one.
+    Tiered leaves overlapping files on level 1 and deeper; leveled has to cope with them."""
+    assert _run_random(seed, [TIERED, LEVELED]) >= 2
 
 
 def test_merge_prefers_the_lower_level_over_the_higher_created_seq():

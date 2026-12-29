@@ -48,6 +48,20 @@ def _overlaps(a: SSTableMeta, lo: bytes, hi: bytes) -> bool:
     return not (a.max_key < lo or a.min_key > hi)
 
 
+def _with_overlaps(files: list[SSTableMeta], lo: bytes, hi: bytes) -> list[SSTableMeta]:
+    """The files that overlap [lo, hi], and the files that overlap those, and so on.
+
+    Leveled compaction keeps the files of a level apart, so one round is enough. Tiered
+    does not. If it ran on this bucket before, taking one of two overlapping files would
+    move old values past newer ones."""
+    picked: list[SSTableMeta] = []
+    while found := [s for s in files if s not in picked and _overlaps(s, lo, hi)]:
+        picked += found
+        lo = min(lo, *(s.min_key for s in found))
+        hi = max(hi, *(s.max_key for s in found))
+    return picked
+
+
 @dataclass(frozen=True)
 class TieredStrategy:
     """Size-tiered: once a level holds >= ``fanout`` SSTables, merge them all
@@ -80,18 +94,16 @@ class LeveledStrategy:
         if len(l0) >= self.l0_max:
             lo = min(s.min_key for s in l0)
             hi = max(s.max_key for s in l0)
-            overlap = [s for s in levels.get(1, []) if _overlaps(s, lo, hi)]
+            overlap = _with_overlaps(levels.get(1, []), lo, hi)
             return CompactionJob(inputs=(*l0, *overlap), output_level=1)
         for level in sorted(k for k in levels if k >= 1):
             group = levels[level]
             if len(group) > self.level_fanout:
-                picked = min(group, key=lambda s: s.min_key)
-                overlap = [
-                    s
-                    for s in levels.get(level + 1, [])
-                    if _overlaps(s, picked.min_key, picked.max_key)
-                ]
-                return CompactionJob(inputs=(picked, *overlap), output_level=level + 1)
+                first = min(group, key=lambda s: s.min_key)
+                pushed = _with_overlaps(group, first.min_key, first.max_key)
+                hi = max(s.max_key for s in pushed)
+                overlap = _with_overlaps(levels.get(level + 1, []), first.min_key, hi)
+                return CompactionJob(inputs=(*pushed, *overlap), output_level=level + 1)
         return None
 
 
@@ -147,7 +159,6 @@ def execute_compaction(
     if not out_items:
         return [], stats  # everything was a dropped tombstone
 
-    output_seq = max(meta.created_seq for meta in job.inputs)
     blob = encode_sstable(out_items, config.block_size)
     out_key = config.key("sstable", f"{uuid.uuid4().hex}.sst")
     store.put_if_absent(out_key, blob)
@@ -158,7 +169,6 @@ def execute_compaction(
         max_key=out_items[-1][0],
         num_entries=len(out_items),
         size_bytes=len(blob),
-        level=job.output_level,
-        created_seq=output_seq,
+        level=job.output_level,  # created_seq stamped by with_compaction
     )
     return [output], stats
