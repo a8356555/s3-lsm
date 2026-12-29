@@ -44,7 +44,8 @@ class StaleCompaction(S3LSMError):
 
 
 class CorruptSSTable(S3LSMError):
-    """An SSTable blob failed structural validation (bad magic, truncated, ...)."""
+    """An SSTable failed validation: bad magic, an unsupported format version,
+    truncated, or a CRC32 checksum that does not match the bytes read."""
 
 
 class BranchExists(S3LSMError):

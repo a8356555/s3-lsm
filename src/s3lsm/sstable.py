@@ -1,15 +1,19 @@
-"""SSTable v2 — immutable sorted-KV object with zone maps, tombstones, bloom.
+"""SSTable v3 — immutable sorted-KV object with zone maps, tombstones, bloom, CRC32.
 
 One SSTable == one object. Row-oriented KV blocks; each block index entry carries
-its [min_key, max_key] (zone map). v2 adds a per-entry tombstone flag and a
-per-SSTable bloom filter. Layout: BLOCKS | INDEX | BLOOM | FOOTER. See
-docs/phases/phase-2-plan.md §2 for the byte layout and ADR-0001 for row-vs-columnar.
+its [min_key, max_key] (zone map). v2 added a per-entry tombstone flag and a
+per-SSTable bloom filter. v3 adds checksums: 4 bytes of CRC32 after every block, and
+one CRC32 in the footer over the index, the bloom filter and the footer fields.
+Layout: (BLOCK CRC)* | INDEX | BLOOM | FOOTER. v2 objects are rejected, not read.
+See docs/phases/phase-2-plan.md §2 for the v2 byte layout and ADR-0001 for
+row-vs-columnar.
 """
 
 from __future__ import annotations
 
 import bisect
 import struct
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -17,12 +21,14 @@ from .bloom import BloomFilter
 from .errors import CorruptSSTable
 from .record import TOMBSTONE, Lookup
 
-_MAGIC = b"S3L2"
+_MAGIC = b"S3L3"
 _U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
-# index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k, magic
-_FOOTER = struct.Struct("<QQQQII4s")
-_FOOTER_LEN = _FOOTER.size
+# Footer: index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k (the
+# "head"), then the CRC32 of index + bloom + head, then the magic.
+_FOOTER_HEAD = struct.Struct("<QQQQII")
+_CRC_LEN = _U32.size
+_FOOTER_LEN = _FOOTER_HEAD.size + _CRC_LEN + len(_MAGIC)
 
 # First read of a ranged open: the last bytes of the object. With 16-byte keys and
 # 100-byte values, the metadata of a 1 MiB SSTable (default flush size) fits, so
@@ -111,6 +117,7 @@ def encode_sstable(
         if cur_count == 0:
             return
         blocks.extend(cur)
+        blocks.extend(_U32.pack(zlib.crc32(cur)))  # not counted in the index entry's length
         index.append(_BlockIndexEntry(cur_first, cur_last, cur_start, len(cur), cur_count))
         cur = bytearray()
         cur_first = cur_last = None
@@ -144,9 +151,12 @@ def encode_sstable(
     out += blocks
     out += index_buf
     out += bloom_bytes
-    out += _FOOTER.pack(
-        index_off, len(index_buf), bloom_off, len(bloom_bytes), len(index), bloom.k, _MAGIC
+    head = _FOOTER_HEAD.pack(
+        index_off, len(index_buf), bloom_off, len(bloom_bytes), len(index), bloom.k
     )
+    out += head
+    out += _U32.pack(zlib.crc32(bytes(index_buf) + bloom_bytes + head))
+    out += _MAGIC
     return bytes(out)
 
 
@@ -157,21 +167,29 @@ class _Footer:
     bloom_len: int
     num_blocks: int
     bloom_k: int
+    head: bytes  # the packed footer fields, which the checksum covers
+    crc: int
 
 
 def _parse_footer(tail: bytes, object_size: int) -> _Footer:
     """Decode the footer from the last bytes of an object of ``object_size`` bytes."""
     if len(tail) < _FOOTER_LEN:
         raise CorruptSSTable("blob shorter than footer")
-    index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k, magic = (
-        _FOOTER.unpack_from(tail, len(tail) - _FOOTER_LEN)
-    )
+    magic = tail[-len(_MAGIC) :]
+    if magic == b"S3L2":
+        raise CorruptSSTable(
+            "SSTable format S3L2 (version 2, no checksums) is not supported; "
+            "this version reads S3L3 only, so the data has to be written again"
+        )
     if magic != _MAGIC:
-        raise CorruptSSTable("bad magic (not an S3L2 SSTable)")
+        raise CorruptSSTable("bad magic (not an S3L3 SSTable)")
+    head = tail[-_FOOTER_LEN : -_FOOTER_LEN + _FOOTER_HEAD.size]
+    index_off, index_len, bloom_off, bloom_len, num_blocks, bloom_k = _FOOTER_HEAD.unpack(head)
+    (crc,) = _U32.unpack_from(tail, len(tail) - len(_MAGIC) - _CRC_LEN)
     # The sections must fill the object exactly; otherwise an offset is wrong.
     if index_off + index_len != bloom_off or bloom_off + bloom_len + _FOOTER_LEN != object_size:
         raise CorruptSSTable("footer offsets do not match the object size")
-    return _Footer(index_off, index_len, bloom_len, num_blocks, bloom_k)
+    return _Footer(index_off, index_len, bloom_len, num_blocks, bloom_k, head, crc)
 
 
 def _read_exact(read_range: ReadRange, offset: int, length: int) -> bytes:
@@ -179,6 +197,14 @@ def _read_exact(read_range: ReadRange, offset: int, length: int) -> bytes:
     if len(data) != length:
         raise CorruptSSTable(f"wanted {length} bytes at offset {offset}, got {len(data)}")
     return data
+
+
+def _checked_block(raw: bytes, offset: int) -> bytes:
+    """Return a block without its CRC32 trailer; raise if the two do not match."""
+    payload = raw[:-_CRC_LEN]
+    if _U32.pack(zlib.crc32(payload)) != raw[-_CRC_LEN:]:
+        raise CorruptSSTable(f"checksum mismatch in the block at offset {offset}")
+    return payload
 
 
 class SSTableReader:
@@ -215,6 +241,8 @@ class SSTableReader:
 
     def _load(self, footer: _Footer, metadata: bytes, read_range: ReadRange) -> None:
         """Decode ``metadata`` (the index section followed by the bloom section)."""
+        if zlib.crc32(metadata + footer.head) != footer.crc:
+            raise CorruptSSTable("checksum mismatch in the index, bloom filter or footer")
         self._read_range = read_range
         self.metadata_bytes = len(metadata)
         self._index: list[_BlockIndexEntry] = []
@@ -295,20 +323,25 @@ class SSTableReader:
         if not wanted:
             return
         base = wanted[0].offset
-        length = wanted[-1].offset + wanted[-1].length - base
-        for key, value in _iter_entries(_read_exact(self._read_range, base, length)):
-            if start is not None and key < start:
-                continue
-            if end is not None and key >= end:
-                break
-            yield key, value
+        length = wanted[-1].offset + wanted[-1].length + _CRC_LEN - base
+        data = _read_exact(self._read_range, base, length)
+        for e in wanted:
+            at = e.offset - base
+            block = _checked_block(data[at : at + e.length + _CRC_LEN], e.offset)
+            for key, value in _iter_entries(block):
+                if start is not None and key < start:
+                    continue
+                if end is not None and key >= end:
+                    return
+                yield key, value
 
     def items(self) -> Iterator[tuple[bytes, Lookup]]:
         """All entries oldest-key → newest-key, including tombstones (compaction)."""
         return self.scan()
 
     def _scan_block(self, entry: _BlockIndexEntry, key: bytes) -> Lookup:
-        for k, value in _iter_entries(_read_exact(self._read_range, entry.offset, entry.length)):
+        raw = _read_exact(self._read_range, entry.offset, entry.length + _CRC_LEN)
+        for k, value in _iter_entries(_checked_block(raw, entry.offset)):
             if k == key:
                 return value
             if k > key:  # sorted block; passed the key

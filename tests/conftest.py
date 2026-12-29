@@ -39,3 +39,15 @@ def config(minio_available) -> EngineConfig:
 @pytest.fixture
 def engine(config) -> Engine:
     return Engine.open(config)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """An in-memory store with injectable faults; every Engine opened in the test
+    uses it. No MinIO."""
+    import s3lsm.engine as engine_mod
+    from tests.flaky_store import FlakyStore
+
+    s = FlakyStore()
+    monkeypatch.setattr(engine_mod, "ObjectStore", lambda config: s)
+    return s
