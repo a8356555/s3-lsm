@@ -7,6 +7,10 @@ Compares two versions of src/: "before" (a git commit, extracted to a temporary
 directory) and "after" (this working tree). Both read the same objects, written once
 by the "before" version. Each measurement runs in its own process.
 
+Since the checksum format (S3L3, 2026-12-29) the reader rejects S3L2 objects, so
+--baseline must name a commit that writes S3L3. The default baseline does not; the
+read comparison has not been run since that change.
+
 Requests and bytes are counted in botocore's event hooks, outside the engine, so the
 same counter works for every version. "Bytes" are object bytes in GET responses
 (Content-Length), without HTTP headers. Engine.open is not counted.
