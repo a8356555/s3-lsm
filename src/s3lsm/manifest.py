@@ -164,17 +164,25 @@ class Manifest:
     def with_restored(self, target: Manifest) -> Manifest:
         """Rewind visible state to ``target``'s live set (A2 PITR / restore).
 
-        Adopts target's ``sstables``/``obsolete``/``flushed_wal_seq`` but keeps a
-        forward-only ``seq`` (self.seq + 1) so manifest keys stay monotonic and
-        lineage is preserved — a rewind of visible state, not of history. ADR-0005.
+        Adopts target's ``sstables`` but keeps a forward-only ``seq`` (self.seq + 1)
+        so manifest keys stay monotonic and lineage is preserved — a rewind of
+        visible state, not of history. ADR-0005.
+
+        Files that stop being live here join the obsolete list, so GC can find them;
+        files live in the target leave it. ``flushed_wal_seq`` never goes back: a
+        lower value would let ``open`` replay a WAL object that was already flushed.
         """
+        now = _now_iso()
+        live = {s.key for s in target.sstables}
+        dropped = {s.key: ObsoleteEntry(s.key, now) for s in self.sstables if s.key not in live}
+        known = {o.key: o for o in (*target.obsolete, *self.obsolete) if o.key not in live}
         return replace(
             self,
             seq=self.seq + 1,
             sstables=target.sstables,
-            obsolete=target.obsolete,
-            flushed_wal_seq=target.flushed_wal_seq,
-            created_at=_now_iso(),
+            obsolete=tuple({**known, **dropped}.values()),
+            flushed_wal_seq=max(self.flushed_wal_seq, target.flushed_wal_seq),
+            created_at=now,
         )
 
     def live_by_recency(self) -> list[SSTableMeta]:
