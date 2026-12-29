@@ -154,3 +154,14 @@ def test_compaction_is_dropped_when_a_restore_brought_back_older_files(monkeypat
     late = engine.maybe_compact()
     assert Engine.open(TIERED).get("k") == b"d"
     assert late is None
+
+
+def test_a_write_after_restoring_a_snapshot_of_a_longer_branch_is_the_newest():
+    main = Engine.open(TIERED)
+    _flush(main, {"k": "base"})
+    dev = main.branch("dev")
+    for i in range(5):
+        _flush(dev, {"k": f"dev {i}"})
+    main.restore(dev.snapshots()[0].manifest_key)
+    _flush(main, {"k": "written after the restore"})
+    assert main.get("k") == b"written after the restore"

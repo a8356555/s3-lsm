@@ -186,7 +186,8 @@ class Manifest:
 
         Adopts target's ``sstables`` but keeps a forward-only ``seq`` so manifest keys
         stay monotonic and lineage is preserved — a rewind of visible state, not of
-        history. ADR-0005.
+        history. ADR-0005. ``seq`` also passes the target's: a snapshot of a longer
+        branch holds files with a higher created_seq, and later flushes must rank above.
 
         Files that stop being live here join the obsolete list, so GC can find them;
         files live in the target leave it. ``flushed_wal_seq`` never goes back: a
@@ -198,7 +199,7 @@ class Manifest:
         known = {o.key: o for o in (*target.obsolete, *self.obsolete) if o.key not in live}
         return replace(
             self,
-            seq=self.seq + 1,
+            seq=max(self.seq, target.seq) + 1,
             sstables=target.sstables,
             obsolete=tuple({**known, **dropped}.values()),
             flushed_wal_seq=max(self.flushed_wal_seq, target.flushed_wal_seq),
