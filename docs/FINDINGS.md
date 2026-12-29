@@ -4,9 +4,10 @@
 > The interpretation paragraphs are design notes derived from the code, the tests and
 > the measurements in this repo. Each one names the file it rests on.
 >
-> Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10) and the
-> branching results (A2) use an in-memory model of S3. Nothing here was measured on
-> real S3; see [Limitations](#limitations).
+> Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10), the
+> branching results (A2) and Findings 14–18 use an in-memory model of S3; one cell of
+> Finding 16 was repeated on MinIO. Nothing here was measured on real S3; see
+> [Limitations](#limitations).
 
 ---
 
@@ -126,11 +127,13 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
   extra PUT. A larger batch cuts requests, but up to `wal_batch_size − 1`
   operations wait in memory and are lost in a crash. The `flushed_wal_seq` check
   exists because `Engine.flush` commits the manifest first and deletes WAL objects
-  second. A crash between the two steps leaves WAL objects whose data is already in
-  a committed SSTable; replay skips them by sequence number instead of trusting
-  that the deletion finished.
+  second (since 2026-12-29 it clears the MemTable in between, Finding 18). A crash
+  between the two steps leaves WAL objects whose data is already in a committed
+  SSTable; replay skips them by sequence number instead of trusting that the
+  deletion finished. What each batch size costs and loses is in Finding 16.
 - **Finding 8 — delayed deletion.** Compaction inputs stay in the bucket until
-  `collect_garbage` runs after a grace window, 1 hour by default (ADR-0003).
+  `collect_garbage` runs after a grace window, 1 hour by default (ADR-0003). The
+  storage this holds is measured in Finding 17.
 
 ## Phase A3 — crash consistency proven at every IO-op boundary
 
@@ -147,7 +150,8 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 
 ### Finding 9 — recovery invariants hold at 100% of IO-op crash boundaries
 
-**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 20 passed):
+**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 54 passed;
+counts re-measured on 2026-12-29):
 
 | workload | steps | none: ops / crash-points / violations | wal: ops / crash-points / violations |
 |---|---|---|---|
@@ -158,32 +162,56 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 | flushes_trigger_compaction | 10 | 31 / 32 / 0 | 46 / 47 / 0 |
 | compact_then_gc | 8 | 28 / 29 / 0 | 40 / 41 / 0 |
 | resurrection_bait | 12 | 35 / 36 / 0 | 53 / 54 / 0 |
-| **named total** | | **149 crash points, 0 violations** | **243 crash points, 0 violations** |
+| restore_after_flush (new) | 9 | 19 / 20 / 0 | 33 / 34 / 0 |
+| restore_after_compaction (new) | 12 | 39 / 40 / 0 | 54 / 55 / 0 |
+| restore_last (new) | 6 | 15 / 16 / 0 | 24 / 25 / 0 |
+| **named total** | | **225 crash points, 0 violations** | **357 crash points, 0 violations** |
 
-Each count includes one run without a crash, so the 392 points are 378 crashes plus
-14 runs without a crash. Re-counted on 2026-12-28. Before the manifest cache the total
-was 434 crashes (commit `6f46930`, re-run the same day). It is lower because the engine
-now does fewer storage operations, so there are fewer places to crash; the workloads
-are the same. The scanned workloads do no `get` or `scan`, so ranged reads are not
-part of this scan. They write nothing.
+Each count includes one run without a crash, so the 582 points are 562 crashes plus
+20 runs without a crash. The first seven workloads are unchanged and still give 378
+crashes; the three workloads that restore add 184. The scanned workloads do no `get`
+or `scan`, so ranged reads are not part of this scan.
 
-Plus hypothesis-generated `put/delete/flush/compact` mixes (40 examples, each
-exhaustively crash-scanned) — 0 violations. The four invariants: ① committed data
-present, ② uncommitted data invisible, ③ no tombstone resurrection, ④ manifest
-self-consistent (CURRENT → manifest → every live SSTable resolves).
+**Second fault mode, added 2026-12-29: the reply is lost.** In the crash mode an
+operation either does not happen or the process is gone. In the new mode the operation
+takes effect in the store, the caller gets an error, and the engine object lives on.
+Before the caller retries the step, a second engine commits a newer value for every
+key the first one has pending. The workload then runs to its end, and the final store
+must equal an independent model. The model reads one fact from the store's operation
+log: whether a flush's pointer swap completed before the reply was lost. If it did,
+the other writer's values are newer and must survive the retry.
 
-Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`) with
-one writer. It checks the order of operations in the protocol, not the durability of
-real S3.
+| | none | wal | total |
+|---|---|---|---|
+| Lost replies, one per run, at every storage operation of the 10 workloads | 215 | 347 | 562 |
+| Violations | 0 | 0 | 0 |
+
+Plus generated mixes of `put/delete/flush/compact/snap/restore`: 40 examples in the
+crash mode and 25 examples in the lost-reply mode with and without the WAL — 0
+violations. The invariants: ① committed data present, ② uncommitted data invisible,
+③ no tombstone resurrection, ④ manifest self-consistent (CURRENT → manifest → every
+live SSTable resolves), and two added on 2026-12-29: ⑤ every SSTable that an earlier
+manifest of the branch listed as live is now live, on the obsolete list, or deleted,
+and no live SSTable is on the obsolete list; ⑥ `flushed_wal_seq` never decreases from
+a manifest to its child. With the WAL on, the checker also replays the log by hand
+before it compares, so a WAL object that should have been skipped shows up as a wrong
+value.
+
+Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`). It
+has one writer, plus one scripted second writer in the lost-reply mode. It checks the
+order of operations in the protocol, not the durability of real S3.
 
 **Interpretation:** The earlier SIGKILL test crashes at one chosen point, after the
 SSTable PUT. The scan removes the choice: it crashes before every storage operation
 of each workload, so an ordering mistake cannot hide at a point nobody picked. Zero
-violations over 378 crashes says the order of operations in flush, compaction, GC
-and WAL retire keeps the four rules for these workloads with one writer. It says
-nothing about concurrent writers, about workloads outside the 7 scripts and the 40
-generated mixes, or about a real store: in the model an operation either happens
-completely or not at all.
+violations says the order of operations in flush, compaction, GC, restore and WAL
+retire keeps the six rules for these workloads and these two fault types. It says
+nothing about workloads outside the 10 scripts and the generated mixes, about more
+than one branch, about damaged bytes, or about a real store.
+
+The first version of this finding (378 crashes, 7 workloads, 4 rules) reported 0
+violations while the code had the bugs listed in Finding 18. It was not wrong; it did
+not look where they were. Finding 18 says which gap hid which bug.
 
 ### Finding 10 — every invariant has a mutation that proves it is load-bearing
 
@@ -223,6 +251,30 @@ Each of the four invariants is backed by a mutation the scan **actually catches*
 
 Three of the four invariants (I1, I3, I4) have a mutation on the crash path. I2 and
 the CAS mutation (M0) cannot be reached by a single-threaded crash scan.
+
+The checks added on 2026-12-29 each have a mutation that puts the old code back
+(`tests/crash/workloads.py`, six tests in `tests/test_crash_property.py`):
+
+| mutation (old behaviour) | scan | result |
+|---|---|---|
+| **M4** restore copies the target's obsolete list | crash, `restore_after_flush` | 5 of 20 runs: I5 `was live, is in no list now, and still exists` |
+| **M5** restore copies the target's `flushed_wal_seq` | crash with WAL, `restore_after_flush` | 8 of 34 runs: I6 `flushed_wal_seq went back from 2 to 0` |
+| M5 again | lost reply with WAL, `restore_last` | 24 of 24 runs: I6; 1 run also I1, the undone value `new` replayed from the log |
+| **M6** restore leaves live files on the obsolete list | crash, `restore_after_compaction` | 14 of 40 runs: I5 `live SSTable … is on the obsolete list` |
+| **M7** a retry never asks whether the first swap took effect | lost reply, `overwrite_same_key` | 1 of 21 runs (1 of 33 with WAL): I1 `want b'newer, from the other writer' got b'3'` |
+| **M8** flush deletes the log before it clears the MemTable | lost reply with WAL, `overwrite_same_key` | 2 of 33 runs: I1, same message |
+
+M7 fires in 1 run of 21 because the workload has three flushes of the same key: after
+the first two, a later flush by the same engine overwrites the other writer's value,
+which is allowed (the last commit wins). Only the last flush leaves the damage visible.
+M6 does not lead to a deleted live file: GC skips every file that a branch head lists
+as live, so rule ⑤ is a second line of defence there.
+
+As a cross-check, the whole extended suite was run once against `src/` of commit
+`0380162`, the code before the fixes: 552 crashes gave 78 violations (all I5 and I6,
+all in the three restore workloads) and 552 lost replies gave 551 violations (I1, I5,
+I6). The seven original workloads gave 0 violations in the crash mode and 72 in the
+lost-reply mode.
 
 **Interpretation:** A scan that reports zero violations is only useful if it can
 report one. Each rule was checked by breaking the code on purpose: reordering the
@@ -338,6 +390,15 @@ or GC re-reading branch heads right before each delete), which is not built.
 > hooks, outside the engine; bytes are object bytes in GET responses. Raw output:
 > [`engine-benchmark.json`](engine-benchmark.json).
 >
+> **Measured before the checksums of 2026-12-29 and not re-run.** These numbers are for
+> SSTable format `S3L2` at commit `0e4963e`. The current format adds 4 bytes after every
+> block and 4 to the footer (Finding 15), so every block read is 4 bytes longer and a
+> 1 MB SSTable is 976 bytes larger. The request-count assertions in
+> `tests/test_ranged_reads.py` pass unchanged. The benchmark was not repeated because
+> the 1-minute load was 21 on 12 CPUs. Its read comparison also needs a change first:
+> it reads objects written by its "before" commit (`6f46930` by default, format `S3L2`),
+> which the current reader rejects. That follows from the format check; it was not run.
+>
 > **Latency here is noisy.** The machine is shared (12 CPUs, 1-minute load 12.6 at the
 > start and 15.2 at the end). Trust the request and byte counts first; they were
 > identical in all 6 runs.
@@ -444,6 +505,256 @@ that whole file each time, so its write amplification grows with the data size. 
 size and one workload were measured. Warm gets are above 2 and 1 requests because the
 reader loads the new manifest and new SSTable metadata after each flush.
 
+## Correctness fixes and experiments (2026-12-29)
+
+> Setup: `benchmarks/experiments.py`, raw output in [`experiments.json`](experiments.json).
+> Everything is counted at the store interface of the in-memory model of S3
+> (`tests/crash/faulty_store.py`): requests, objects and bytes. No latency. A second
+> run gives the same numbers. The key facts are asserted at a smaller size in
+> `tests/test_experiments.py`. Nothing in Findings 14, 15, 17 and 18 ran on MinIO.
+
+### Finding 14 — two writers lose half their updates unless flush checks the version
+
+A lost update is this: A and B both read a value, both add 1, both write. One of the
+two additions is gone. Setup: two engines on one branch. In each of 100 rounds both
+read, both add 1, A flushes, then B flushes. 200 increments in total.
+
+`flush(expected_seq=n)` is the optional version check: commit only if the branch is
+still at manifest sequence number `n`, the one the caller saw when it read. Otherwise
+the batch is dropped and `VersionConflict` is raised; the caller reads again and
+retries.
+
+| | Counters at the end | Rejected flushes | Store requests | SSTables left as orphans |
+|---|---|---|---|---|
+| Same counter, no check | 100 | 0 | 1,806 | 0 |
+| Same counter, with check | 200 | 100 | 2,406 | 100 |
+| Two unrelated counters, no check | 100 and 100 | 0 | 1,809 | 0 |
+| Two unrelated counters, with check | 100 and 100 | 100 | 2,309 | 100 |
+
+**Interpretation:**
+
+- Without the check, both flushes commit and the pointer swap never fails for long, but
+  100 of 200 increments are gone. The commit protocol keeps both writers' SSTables; it
+  does not look at what they contain. For the same key the last commit wins.
+- With the check, all 200 increments survive. In this schedule B is rejected once in
+  every round, so half of the first attempts fail and the run needs 33% more store
+  requests (2,406 against 1,806).
+- The check is per branch, not per key. Two writers on unrelated keys lose nothing
+  without it (100 and 100), and with it B is still rejected 100 times in 200 flushes.
+  That is the price: one writer at a time per branch, whatever the keys.
+- Each rejected flush has already written its SSTable. 100 rejections left 100 orphan
+  SSTables, and nothing deletes orphans (Limitations).
+- Only this one schedule was run. With more writers or other timing the numbers differ.
+
+### Finding 15 — a damaged byte is now an error; before, 64% of them were silent
+
+Setup: one SSTable with 40 keys in 7 blocks (1,224 bytes before, 1,256 after). Each
+byte is damaged in turn. A new engine then gets all 40 keys, gets 39 absent keys inside
+the key range, and scans everything. Each damaged byte counts once, by the worst thing
+seen: a wrong value, then a stored key reported absent ("wrong None"), then an
+exception, then nothing ("harmless"). "Before" is `src/` at commit `0380162`, run in its
+own process from `git archive`.
+
+| Damage | Version | Bytes tried | Wrong value | Wrong None | Error, not `CorruptSSTable` | `CorruptSSTable` | Harmless |
+|---|---|---|---|---|---|---|---|
+| All 8 bits of the byte flipped | before | 1,224 | 707 | 80 | 202 | 134 | 101 |
+| All 8 bits of the byte flipped | after | 1,256 | 0 | 0 | 0 | 1,256 | 0 |
+| Lowest bit flipped | before | 1,224 | 721 | 127 | 168 | 122 | 86 |
+| Lowest bit flipped | after | 1,256 | 0 | 0 | 0 | 1,256 | 0 |
+
+Before, by part of the file (all 8 bits flipped): blocks 701 wrong values of 880 bytes;
+bloom filter 48 wrong None of 48 bytes; index 34 silent wrong answers of 252 bytes;
+footer 4 wrong None of 44 bytes.
+
+What changed: every block ends with a CRC32 (a 4-byte checksum of the block), and the
+footer holds one CRC32 over the index, the bloom filter and the footer fields. A read
+that finds a mismatch raises `CorruptSSTable`. The format name changed from `S3L2` to
+`S3L3`. An `S3L2` object is rejected with a message that names the format; there is no
+second reader, so data written before this change has to be written again.
+
+Cost in bytes: 4 per block and 4 per file. The 40-key file grew by 32 bytes (2.6%). A
+flush at default settings (8,000 entries of 116 bytes, 243 blocks) grew from 1,024,210
+to 1,025,186 bytes (0.095%).
+
+**Interpretation:**
+
+- Before, 787 of 1,224 flipped bytes (64%) gave a wrong answer with no error, and 202
+  more raised an exception that was not `CorruptSSTable`.
+- After, none of the 1,256 is silent. The cost is that none is harmless either: 101
+  flips that changed nothing visible before now make at least one read fail.
+- A damaged block fails only the reads that touch it. A damaged index, bloom filter or
+  footer fails every read of that file.
+- Detection is all there is. Nothing repairs or skips a damaged file. Compaction reads
+  its inputs through the same reader, so it should fail on one too; that was not tested.
+- Manifests, branch pointers and WAL objects are JSON without a checksum. Damage there
+  was not tested.
+- A CRC32 catches accidents, not an attacker who can rewrite the checksum too.
+
+### Finding 16 — a larger log batch saves requests, not bytes, and loses up to batch − 1 writes
+
+The write-ahead log (WAL) saves each write to object storage before it is flushed, so
+that a crash does not lose it. `wal_batch_size` is how many writes go into one WAL
+object. Setup: 1,000 puts of distinct 16-byte keys with 100-byte values, no flush. Then
+the same run again with a crash before every storage operation, and once right after
+the last put. After each crash a new engine opens. A write counts as lost if its `put`
+had returned and its value is not there.
+
+| `wal_batch_size` | WAL objects | WAL bytes | Storage requests | Crashes tried | Most acknowledged writes lost |
+|---|---|---|---|---|---|
+| WAL off | 0 | 0 | 1 | 2 | 1,000 |
+| 1 | 1,000 | 258,000 | 1,004 | 1,005 | 0 |
+| 10 | 100 | 249,900 | 104 | 105 | 9 |
+| 100 | 10 | 249,090 | 14 | 15 | 99 |
+| 1,000 | 1 | 249,009 | 5 | 6 | 999 |
+
+The keys and values themselves are 116,000 bytes.
+
+Cross-check on MinIO (2026-12-29), batch size 10, counted in botocore's `before-send`
+hook: 100 PUTs of WAL objects with 249,900 bytes in total, and no other request during
+the 1,000 puts. Both counts equal the in-memory row. The other rows and the crash
+column were not repeated on MinIO.
+
+**Interpretation:**
+
+- The worst case is exactly one unwritten batch: `wal_batch_size − 1` writes whose
+  `put` returned. There is no time limit on a batch, so those writes can wait forever.
+- A batch 1,000 times larger cuts requests from 1,000 to 1 but bytes by 3.5%. The WAL
+  stores keys and values as hexadecimal text in JSON, so it is 2.1 to 2.2 times the
+  size of the data at every batch size.
+- With batch size 1 no acknowledged write was lost at any of 1,005 crash points, and
+  every put costs one request.
+- No price or latency is attached to these counts. Which row is right depends on what
+  a request costs and how many writes may be lost; neither was measured.
+
+### Finding 17 — deleting 90% of a range makes its scan and the bucket larger first
+
+A delete writes a tombstone, a marker that says "this key is gone". The old value stays
+in its SSTable until a compaction that includes every file drops both. Setup: 20,000
+keys (16-byte keys, 100-byte values) loaded in random order, a flush every 2,000 puts,
+compacting after each flush until nothing is due, default settings. Then 4,500 of the
+5,000 keys in the second quarter of the key space are deleted (3 flushes, no
+compaction). A new engine scans that quarter at each stage. "Bucket ÷ live" is all
+bytes in the bucket divided by the key and value bytes a full scan returns.
+
+Tiered compaction:
+
+| Stage | Scan rows | Scan requests | Scan bytes | Live SSTables | Tombstones in them | Bucket bytes | Bucket ÷ live |
+|---|---|---|---|---|---|---|---|
+| Loaded | 5,000 | 10 | 769,342 | 4 | 0 | 4,631,339 | 2.00 |
+| After the deletes | 500 | 16 | 961,738 | 7 | 4,500 | 4,759,888 | 2.65 |
+| After normal compaction (1 ran) | 500 | 8 | 728,141 | 3 | 4,500 | 5,274,748 | 2.93 |
+| After a full compaction | 500 | 5 | 115,418 | 1 | 0 | 7,263,384 | 4.04 |
+| After GC | 500 | 5 | 113,480 | 1 | 0 | 2,017,833 | 1.12 |
+
+Leveled compaction:
+
+| Stage | Scan rows | Scan requests | Scan bytes | Live SSTables | Tombstones in them | Bucket bytes | Bucket ÷ live |
+|---|---|---|---|---|---|---|---|
+| Loaded | 5,000 | 9 | 751,967 | 3 | 0 | 5,655,938 | 2.44 |
+| After the deletes | 500 | 15 | 944,363 | 6 | 4,500 | 5,784,013 | 3.22 |
+| After normal compaction (1 ran) | 500 | 5 | 115,297 | 1 | 0 | 7,772,528 | 4.32 |
+| After a full compaction | 500 | 5 | 115,418 | 1 | 0 | 9,761,164 | 5.43 |
+| After GC | 500 | 5 | 113,480 | 1 | 0 | 2,016,569 | 1.12 |
+
+**Interpretation:**
+
+- Right after the deletes the scan returns a tenth of the rows and reads 25% more
+  bytes with 6 more requests, in both strategies. It still reads every old value and
+  now the tombstones too.
+- With tiered, the normal compaction merged 5 of the 7 files and kept all 4,500
+  tombstones, because some files were not part of it. The scan still read 728,141
+  bytes for 500 rows. Only a compaction of every file dropped them: 115,418 bytes, 6.3
+  times less.
+- With leveled, the first normal compaction happened to include every file, so it was
+  already a full one. The "full compaction" after it rewrote the same data again and
+  added 1,988,636 bytes to the bucket for no gain.
+- The engine has no call that asks for a full compaction. The experiment forces one by
+  handing the engine a plan with every file. In normal use, whether tombstones ever go
+  away depends on whether the strategy picks every file at once.
+- Compaction frees nothing by itself. The bucket grew at every step, to 4.0 times
+  (tiered) and 5.4 times (leveled) the live data, until GC ran. Nothing calls GC
+  automatically. Even the freshly loaded bucket is 2.0 to 2.4 times the live data,
+  because the load never ran GC.
+- After GC the bucket is 1.12 times the live data. The remaining 12% is SSTable
+  framing, index and bloom filter (1,986,200 bytes for 1,798,000 bytes of keys and
+  values) and 18 manifest objects (30,271 to 31,535 bytes). Manifests are never deleted.
+- One data size, one key order and one delete pattern were measured, on the in-memory
+  store.
+
+### Finding 18 — five bugs that the 378-crash scan did not cover, and why
+
+Until 2026-12-29 this file said that 378 simulated crashes broke 0 recovery rules.
+That was true and it covered none of the following. Each was reproduced first, then
+fixed with a test that failed before the fix. All tests are on the in-memory store.
+
+| # | Bug | Failing test output before the fix | Fix |
+|---|---|---|---|
+| 1 | GC counted its grace window from the time its own branch stopped using a file. A file that `main` dropped 2 hours ago and `dev` dropped 1 second ago was deleted with a 3600 s grace. | `assert ['t/sstable/38ca…', …] == []` (2 files deleted) | The grace counts from the latest time over all branch heads (`Engine.collect_garbage`). |
+| 2 | No checksum. A changed byte in an SSTable came back as data. | `DID NOT RAISE CorruptSSTable` (the get returned `price=9000` for `price=1000`) | CRC32 per block and over the metadata (Finding 15). |
+| 3 | A pointer swap that succeeded but whose reply was lost: `flush` raised, kept the batch, and the next `flush` committed it again on top of another writer's newer value. | `assert b'from A' == b'from B, newer'` | The engine keeps the keys of the manifests it tried. Before committing again it checks whether one is the current manifest or an ancestor of it. |
+| 4 | With the WAL on, restore copied the target's `flushed_wal_seq`, which could be lower. A WAL object left by an earlier crash was then replayed at the next open and brought the undone value back. | `assert 0 >= 1` on `flushed_wal_seq`; the reopened engine returned `new` | `flushed_wal_seq` never decreases (`Manifest.with_restored`). |
+| 5 | Restore copied the target's obsolete list. An SSTable that was live before the restore and not after it was in no list, so GC never deleted it. | the bucket held 1 SSTable more than live + obsolete | Dropped files join the obsolete list; files live again leave it. |
+
+Three more of the same kind turned up while fixing these:
+
+- **A failed WAL write.** `put` raised, but the write stayed in the batch, went out with
+  the next WAL object and came back at replay (`assert b'v' is None`). This happened
+  with `wal_batch_size=1` too. Fixed in `WalWriter.append`.
+- **WAL cleanup after a commit.** `flush` deleted WAL objects before it cleared the
+  MemTable. A failure in between left the committed batch in memory, and the next
+  `flush` committed it a second time. The order is now the other way round.
+- **botocore sent failed requests twice.** `store.py` set `retries={"max_attempts": 1}`
+  and a comment said botocore must not retry. In botocore that value means one retry:
+  a request answered with HTTP 500 was sent 2 times (counted with a hook,
+  `tests/test_store_retries.py`: `assert 2 == 1`). If the first send of a pointer swap
+  took effect, the second got 412 from its own commit, and the engine took that for a
+  lost race and committed the batch again. Every request is now sent once. This also
+  removes botocore's retry for reads.
+
+**Why the scan did not see them.** The seven original workloads, run on the old code,
+still give 0 violations in 378 crashes. Four gaps:
+
+1. **One kind of fault.** A crash before an operation: the operation does not happen
+   and the process is gone. Bug 3, the WAL cleanup and the botocore retry all need the
+   opposite: the operation happens, the caller gets an error, and the same engine goes
+   on. The same seven workloads with that fault give 72 violations on the old code.
+2. **No restore step, one branch.** Bugs 4 and 5 are in restore, and bug 1 needs two
+   branches. No workload did either.
+3. **Rules about keys only.** The four rules compare keys and values and follow
+   references. A leaked file (bug 5) breaks none of them: every key still reads
+   correctly. Nothing looked at the obsolete list or at `flushed_wal_seq`.
+4. **No damaged bytes and no clock.** The model store returns what was written (bug 2),
+   and the GC step ran with a grace of 0 (bug 1).
+
+**What the extended scan covers now, and what it does not.** Bugs 3, 4 and 5 and the
+WAL cleanup are covered in general: three restore workloads, the lost-reply fault at
+every storage operation, two new rules and a hand-written log replay (Finding 9), each
+proven able to fail (Finding 10). Bugs 1 and 2 and the failed WAL write are covered
+only by their own tests and by Finding 15: the scan still has one branch, no clock, a
+store that never damages bytes, and no fault where an operation fails without taking
+effect.
+
+**What is still open for a commit with a lost reply:**
+
+- The check lives in the engine object. If the process restarts before the next
+  `put`, `delete` or `flush`, the new engine knows nothing about the open commit.
+  Without the WAL the batch is gone and may or may not have been committed. With the
+  WAL it is replayed, unless the commit took effect, in which case `flushed_wal_seq`
+  skips it.
+- A request that arrives late should not be able to win after a retry has committed:
+  the swap is conditional on the pointer's old ETag (the version tag S3 returns for an
+  object), and the pointer never has that content again. This follows from the
+  protocol and was not tested. A late request can still win when no retry ever
+  follows, for example after a restart. Then data that the caller saw fail is
+  committed.
+- While a commit is open, `put` and `delete` first settle it and raise if the store
+  cannot be reached.
+- Only `flush` keeps this state. A compaction, GC or restore with a lost reply is run
+  again from the current manifest, which is safe for those three: a second compaction
+  of inputs that are gone is dropped, and GC and restore give the same result twice.
+- A WAL write with a lost reply is not handled: the `put` raises, and the write comes
+  back at replay.
+
 ## Limitations
 
 What was **not** done, in one place:
@@ -453,21 +764,45 @@ What was **not** done, in one place:
 - **No cost figures.** The planned curve of cost per million writes against flush
   batch size was not measured.
 - **Engine benchmarks are small and local.** One key and value size, up to 7.7 MB of
-  data, on a shared machine (Findings 11–13). Not measured: range scans, the cost of
-  the WAL, storage held by the GC grace window, and a comparison with the earlier
-  local-disk LSM tree.
+  data, on a shared machine (Findings 11–13), and measured before the checksum format.
+  Range scans, the WAL and the storage held until GC are counted in bytes and requests
+  on the in-memory model only (Findings 16 and 17), with no latency. Not measured: a
+  comparison with the earlier local-disk LSM tree.
+- **Not measured on MinIO or S3:** everything from 2026-12-29 (Findings 14–18, the
+  fixes and the extended crash scan) ran on the in-memory model, except one cell of
+  Finding 16 and the unchanged integration tests.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
-  together with branches or restore is not tested.
+  with restore on one branch is tested (Findings 9 and 18); WAL with more than one
+  branch is not.
+- **Restore keeps unflushed writes.** `restore` rewinds what is committed. Writes
+  still in the MemTable and in the WAL stay, and the next flush commits them on top.
+- **Two writers on the same key: the last commit wins.** Both commit; one value is
+  gone (Finding 14). `flush(expected_seq=…)` prevents it for one branch at a time. It
+  rejects writers on unrelated keys as well, drops the rejected batch, and leaves its
+  SSTable as an orphan. There is no check per key.
+- **Checksums cover SSTables only.** Manifests, branch pointers and WAL objects are
+  JSON without a checksum. A damaged SSTable is reported (`CorruptSSTable`), not
+  repaired or skipped. SSTables in the old format `S3L2` are rejected and have to be
+  written again.
+- **A commit with a lost reply is settled only by the same engine object.** See
+  "still open" under Finding 18. A WAL write with a lost reply is not handled at all.
+- **botocore does not retry.** Every request is sent once, so a read that fails once
+  raises. Nothing in the engine retries reads.
+- **No call for a full compaction.** Tombstones and the values they hide are dropped
+  only when the strategy picks every file at once (Finding 17).
 - **Two compactions at the same time waste work.** The one that commits last finds its
   inputs already replaced, drops its result and leaves the merged object as an orphan.
   Until 2026-12-28 it committed anyway and could bring back a deleted key; the check is
   in `Manifest.with_compaction`, tested in `tests/test_concurrent_compaction.py` on
   the in-memory store with one fixed interleaving.
-- **Orphans are not cleaned up.** GC deletes only the compaction inputs listed as
-  obsolete. Objects left by a crash or a lost commit race stay in the bucket. A flush
-  that gives up also leaves its SSTable, and the next flush writes a new one.
+- **Orphans are not cleaned up.** GC deletes only the files on the obsolete list:
+  compaction inputs and files dropped by a restore. Objects left by a crash, a lost
+  commit race or a rejected version check stay in the bucket. A flush that gives up
+  also leaves its SSTable, and the next flush writes a new one. Manifest objects are
+  never deleted.
 - **GC is manual.** Nothing in `src/` calls `collect_garbage`; the caller has to.
+  Until it runs, the bucket held 4.0 to 5.4 times the live data in Finding 17.
 - **A `put` can raise when an automatic flush gives up.** The value is already in the
   MemTable (and in the WAL, if it is on), so it is not lost, but the MemTable keeps
   growing until a flush succeeds.

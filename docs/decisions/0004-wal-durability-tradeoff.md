@@ -89,6 +89,14 @@ operations** (no time limit), off by default.
   below `flushed_wal_seq` instead of trusting that the deletion finished. Removing
   the check brings back a planted stale value (`tests/test_wal.py`).
 - **Limits.** `retire_all` deletes every WAL object under the prefix, so the WAL
-  assumes one writer per prefix. Branches share that prefix; WAL with branches or
-  restore is not tested. Options B and C are not built.
+  assumes one writer per prefix. Branches share that prefix; the WAL with more than
+  one branch is not tested. WAL with restore on one branch is tested since
+  2026-12-29 (ADR-0005). Options B and C are not built.
+- **Measured 2026-12-29** (FINDINGS, Finding 16, in-memory store): for 1,000 writes,
+  batch sizes 1, 10, 100 and 1,000 wrote 1,000, 100, 10 and 1 WAL objects, and a crash
+  lost at most 0, 9, 99 and 999 acknowledged writes. WAL bytes were 2.1 to 2.2 times
+  the key and value bytes at every batch size.
+- **Failed writes** (FINDINGS, Finding 18): a `put` whose WAL write fails is removed
+  from the batch before the error is raised. If the write reached the store although
+  the caller got an error, replay still returns it.
 - **When to change.** See the reversal conditions above.

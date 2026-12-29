@@ -160,8 +160,11 @@ backlog per the spec. (Total src addition ~140 LOC, mostly additive plumbing.)
 ### Decision 2 rationale
 
 **Accepted: Option A, protect the SSTables of every branch head.**
-`Engine._referenced_sstable_keys` reads the head manifest of each `CURRENT*` pointer
-and `collect_garbage` skips those keys (`src/s3lsm/engine.py`). With the guard
+`Engine._head_manifests` reads the head manifest of each `CURRENT*` pointer,
+`_referenced_sstable_keys` collects their live SSTables, and `collect_garbage` skips
+those keys (`src/s3lsm/engine.py`). Since 2026-12-29 the same head manifests also set
+where the grace window starts: at the latest time any branch stopped using the file
+(ADR-0003). With the guard
 removed, another branch gets `NotFound` on its next read
 (`tests/test_branching.py`). No retention horizon is built. Snapshots older than a
 head are not protected, so a snapshot can be read only until GC deletes its
@@ -184,9 +187,23 @@ horizon when restore to a fixed age becomes a requirement.
   later read, as before. Closing that window needs a retention horizon or a GC that
   re-reads branch heads before each delete; neither is built. The restorable window
   is not measured.
-- **WAL × branch**: branch/restore is specified & tested under `durability="none"`.
-  WAL replay keys off `flushed_wal_seq`, and restore takes the target snapshot's
-  value (`Manifest.with_restored`, `src/s3lsm/manifest.py`), so it can move back.
-  Per-branch WAL streams are not built, and WAL with restore is not tested.
+- **WAL × restore** (changed 2026-12-29): restore used to take the target snapshot's
+  `flushed_wal_seq`, so the value could move back. A WAL object that an earlier crash
+  had left behind was then replayed at the next open and brought the undone value
+  back. `Manifest.with_restored` now keeps the higher of the two values. Tested on the
+  in-memory store: `tests/test_restore_lists.py`, and rule ⑥ of the crash scan in
+  workloads that restore with the WAL on (FINDINGS, Findings 9 and 18).
+- **WAL × branch**: all branches share one WAL prefix and `flush` deletes every WAL
+  object under it. Per-branch WAL streams are not built, and the WAL with more than
+  one branch is not tested.
+- **Restore and the obsolete list** (changed 2026-12-29): restore used to copy the
+  target's obsolete list. Files that were live before the restore and not after it
+  were then in no list and never deleted. They now join the obsolete list with the
+  time of the restore, and files that are live again leave it. Restoring to a
+  snapshot from before a GC puts the files that GC deleted back on the list; the
+  next GC deletes them again, which is a request for an object that is not there
+  (read from the code; no test covers it).
+- **Restore keeps unflushed writes**: writes in the MemTable and in the WAL are not
+  part of a snapshot. They survive a restore and the next flush commits them.
 - **Branch of a branch**: falls out of Option A (a branch's head is just a manifest
   key); tested lightly, not exhaustively.

@@ -1,6 +1,7 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-12-28, code at commit `0e4963e` (branch `feat/finish-read-path`)
+> Updated: 2026-12-29, branch `feat/correctness-and-experiments` (not merged), on top
+> of `main` at `0380162`
 
 ## Goal
 
@@ -20,8 +21,14 @@ S3 conditional writes and measure what that costs.
   snapshot whose SSTables GC has deleted (FINDINGS F-A2-4).
 - **Read path and benchmark** (2026-12-28): range requests, manifest cache, commit
   retry limit, `benchmarks/engine_bench.py` (FINDINGS 11–13).
-- **Tests:** 118 collected. 99 run without Docker; 19 need MinIO. All 118 passed on
-  2026-12-28. CI runs lint and the full suite.
+- **Correctness fixes and experiments** (2026-12-29): five bugs and three related ones
+  fixed, each with a test that failed first (FINDINGS 18); SSTable format `S3L3` with
+  CRC32 checksums, old format rejected; `flush(expected_seq=…)`; crash scan extended
+  to 562 crashes and 562 lost replies over 10 workloads; `benchmarks/experiments.py`
+  (FINDINGS 14–17). All on the in-memory model of S3.
+- **Tests:** 181 collected. 162 run without Docker; 19 need MinIO. All 181 passed with
+  MinIO running on 2026-12-29.
+  CI runs lint and the full suite.
 
 ## Decisions
 
@@ -33,7 +40,9 @@ S3 conditional writes and measure what that costs.
 
 ## Not done
 
-Real-S3 measurements, cost figures and a block cache. Full list:
+Real-S3 measurements, cost figures, a block cache, orphan cleanup, and a MinIO run
+of the 2026-12-29 work. FINDINGS 11–13 were measured before the checksum format and
+not repeated. Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 
 ## Environment notes

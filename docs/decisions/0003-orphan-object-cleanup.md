@@ -73,9 +73,16 @@ cost was not measured. Objects orphaned by lost commits are not swept.
 only.**
 
 - **What the code does.** Compaction moves its inputs to `Manifest.obsolete` with a
-  timestamp. `Engine.collect_garbage` deletes entries older than `grace_seconds`
-  (3600 by default) that no branch head still lists (`src/s3lsm/engine.py`).
-  Nothing calls it automatically.
+  timestamp. Since 2026-12-29 a restore does the same for every SSTable that was
+  live before it and is not live after it; before that, such files were in no list
+  and were never deleted. `Engine.collect_garbage` deletes entries older than
+  `grace_seconds` (3600 by default) that no branch head still lists
+  (`src/s3lsm/engine.py`). Nothing calls it automatically.
+- **Where the grace starts.** Each branch records in its own manifest when it stopped
+  using a file. Since 2026-12-29 the grace counts from the latest of those times over
+  all branch heads. Before, it counted from the time of the branch that ran GC, so a
+  file another branch had dropped one second ago could be deleted under its readers
+  (FINDINGS, Finding 18; `tests/test_gc_branches.py`, in-memory store).
 - **Why delay.** A second engine that loaded the manifest before the compaction
   still names the old SSTables. Deleting them at once gives that reader `NotFound`.
   `grace_seconds=0` stays available and logs a warning. The delay is tested with an
@@ -85,8 +92,14 @@ only.**
   fetches its SSTables within the same call (`Engine.get`, `Engine.scan`), so a
   reader needs the old objects only for the length of one call. One hour is far
   above that. Its price is the storage held by obsolete objects for that hour,
-  which was not measured.
+  which was not measured in bytes per hour (see "What the delay holds" below).
 - **Not covered.** Objects orphaned by a lost commit race or by a crash are never
   swept; only keys on the `obsolete` list are deleted. This is the first half of
-  the problem in Context above and it stays open.
+  the problem in Context above and it stays open. A flush rejected by the version
+  check (`flush(expected_seq=…)`) adds a third source: 100 rejections left 100
+  orphan SSTables in FINDINGS, Finding 14. Manifest objects are never deleted either.
+- **What the delay holds, measured.** In FINDINGS, Finding 17, the bucket held 4.0
+  (tiered) to 5.4 (leveled) times the live data before GC ran and 1.12 times after,
+  for 20,000 keys on the in-memory store. This is the first number for the storage
+  cost named in the reversal conditions; it is one workload, without a time axis.
 - **When to change.** See the reversal conditions above.
