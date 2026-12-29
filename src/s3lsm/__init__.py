@@ -9,6 +9,7 @@ from .errors import (
     NotFound,
     S3LSMError,
     SnapshotUnavailable,
+    UnsupportedFormat,
     VersionConflict,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "CommitRetriesExhausted",
     "CorruptSSTable",
     "SnapshotUnavailable",
+    "UnsupportedFormat",
     "VersionConflict",
 ]

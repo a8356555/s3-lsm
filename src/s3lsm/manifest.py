@@ -30,10 +30,22 @@ from .errors import (
     CommitRetriesExhausted,
     SnapshotUnavailable,
     StaleCompaction,
+    UnsupportedFormat,
 )
 from .store import ObjectStore
 
 _FORMAT_VERSION = 2
+
+
+def _load_doc(blob: bytes) -> dict:
+    """Parse a manifest or a pointer; refuse a format newer than this code writes."""
+    doc = json.loads(blob)
+    version = doc.get("format_version", 1)
+    if version > _FORMAT_VERSION:
+        raise UnsupportedFormat(
+            f"format_version {version}; this code supports up to {_FORMAT_VERSION}"
+        )
+    return doc
 
 
 def _now_iso() -> str:
@@ -225,7 +237,7 @@ class Manifest:
 
     @staticmethod
     def from_json(blob: bytes) -> Manifest:
-        doc = json.loads(blob)
+        doc = _load_doc(blob)
         return Manifest(
             seq=doc["seq"],
             sstables=tuple(SSTableMeta.from_dict(s) for s in doc["sstables"]),
@@ -279,7 +291,7 @@ class ManifestStore:
         if pointer is None:
             return None
         doc, etag = pointer
-        manifest_key = json.loads(doc)["manifest_key"]
+        manifest_key = _load_doc(doc)["manifest_key"]
         if self._cached is not None and self._cached[0] == manifest_key:
             return self._cached[1], etag, manifest_key
         manifest = Manifest.from_json(self._store.get(manifest_key))
@@ -428,7 +440,7 @@ class ManifestStore:
             pointer = self._store.try_get_with_etag(key)
             if pointer is None:  # raced deletion; skip
                 continue
-            doc = json.loads(pointer[0])
+            doc = _load_doc(pointer[0])
             heads.append(
                 BranchHead(
                     name=self._branch_name_from_key(key),

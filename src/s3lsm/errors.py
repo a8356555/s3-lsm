@@ -58,6 +58,12 @@ class CorruptSSTable(S3LSMError):
     truncated, or a CRC32 checksum that does not match the bytes read."""
 
 
+class UnsupportedFormat(S3LSMError):
+    """A manifest or pointer has a higher ``format_version`` than this code supports.
+    Reading it could skip fields that matter, and a commit would write it back without
+    them. The manifest and the pointer are left as they are."""
+
+
 class BranchExists(S3LSMError):
     """A branch pointer already exists for the requested name (A2 branching)."""
 
