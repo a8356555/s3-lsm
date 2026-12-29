@@ -15,7 +15,9 @@ import pytest
 from hypothesis import given, settings
 
 from tests.crash.workloads import (
+    LEVELED_WORKLOAD,
     NAMED_WORKLOADS,
+    deepest_level,
     scan_all_crash_points,
     scan_lost_replies,
     scan_with_mutation,
@@ -201,3 +203,34 @@ def test_wal_overlay_catches_a_replayed_stale_log_object() -> None:
     )
     stale = [v for v in report.violations if v.invariant == "I1" and "b'new'" in v.detail]
     assert stale, report.violations
+
+
+# --------------------------------------------------------------------------- #
+# Leveled compaction down to level 2, and the engine's own reads (Finding 19).
+# --------------------------------------------------------------------------- #
+def test_leveled_workload_reaches_level_2() -> None:
+    assert deepest_level(LEVELED_WORKLOAD, "leveled") == 2
+    assert max(deepest_level(w, "tiered") for w in NAMED_WORKLOADS.values()) == 1
+
+
+@pytest.mark.parametrize("durability", ["none", "batched_wal"])
+@pytest.mark.parametrize("scan", [scan_all_crash_points, scan_lost_replies])
+def test_leveled_workload_survives_both_faults_at_every_op(scan, durability: str) -> None:
+    report = scan(LEVELED_WORKLOAD, durability, strategy="leveled", engine_reads=True)
+    assert report.violations == [], report.violations
+
+
+@pytest.mark.parametrize("scan", [scan_all_crash_points, scan_lost_replies])
+@pytest.mark.parametrize("name", sorted(NAMED_WORKLOADS))
+def test_engine_reads_equal_the_model_after_a_fault_at_every_op(name: str, scan) -> None:
+    report = scan(NAMED_WORKLOADS[name], engine_reads=True)
+    assert report.violations == [], report.violations
+
+
+def test_mutation_order_by_created_seq_only_is_caught() -> None:
+    """TEETH: the order the engine used until 2026-12-29. The read order alone gives I7
+    (the engine's answer); the merge order also damages the files, which gives I1 or I3."""
+    report = scan_with_mutation(
+        LEVELED_WORKLOAD, "order_by_created_seq_only", strategy="leveled", engine_reads=True
+    )
+    assert {"I1", "I3", "I7"} <= _kinds(report), report.violations

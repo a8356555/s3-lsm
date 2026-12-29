@@ -6,8 +6,8 @@ conditional write (``If-None-Match`` to bootstrap, ``If-Match`` to advance).
 See ADR-0002 for the loop.
 
 Phase 2 adds:
-- ``SSTableMeta.level`` and ``SSTableMeta.created_seq`` (recency rank; see
-  docs/phases/phase-2-plan.md §0 — read path scans by descending created_seq),
+- ``SSTableMeta.level`` and ``SSTableMeta.created_seq`` (together the
+  recency rank, ``SSTableMeta.recency``; see docs/phases/phase-2-plan.md §0),
 - ``Manifest.obsolete``: objects removed by compaction but not yet deleted
   (delayed deletion, ADR-0003),
 - ``with_compaction`` / ``with_gc`` transforms, reusing the same CAS commit loop.
@@ -48,7 +48,14 @@ class SSTableMeta:
     num_entries: int
     size_bytes: int
     level: int = 0
-    created_seq: int = 0  # recency rank; higher = newer (see phase-2-plan §0)
+    created_seq: int = 0  # higher = newer, among files of one level
+
+    @property
+    def recency(self) -> tuple[int, int]:
+        """Sort key; of two files with the same key, the higher one has the newer value.
+        A lower level is newer; inside a level, a higher created_seq is newer. Reads and
+        merges both use it (phase-2-plan §0 says why it holds)."""
+        return (-self.level, self.created_seq)
 
     def to_dict(self) -> dict:
         return {
@@ -128,20 +135,33 @@ class Manifest:
         )
 
     def with_compaction(
-        self, input_keys: set[str], outputs: list[SSTableMeta], now: str | None = None
+        self,
+        input_keys: set[str],
+        outputs: list[SSTableMeta],
+        now: str | None = None,
+        planned_on: Manifest | None = None,
     ) -> Manifest:
         """Swap input SSTables for compaction outputs; inputs go to ``obsolete``.
 
         Outputs keep the created_seq the executor stamped (max of the inputs) so
         they do not wrongly shadow fresher data in non-input SSTables.
 
-        Raises ``StaleCompaction`` if any input is no longer live. ``commit`` calls
-        this again on every retry, so the check always runs on the manifest that the
-        pointer swap is conditional on.
+        Raises ``StaleCompaction`` if any input is no longer live, or if a file is live
+        now that ``planned_on`` did not list and that is not a later flush. A restore can
+        bring back such a file, older than the inputs but on their level; the output,
+        one level down, would then rank below it. ``commit`` calls this again on every
+        retry, so the check always runs on the manifest that the pointer swap is
+        conditional on.
         """
         gone = input_keys - {s.key for s in self.sstables}
         if gone:
             raise StaleCompaction(f"inputs no longer live: {', '.join(sorted(gone))}")
+        if planned_on is not None:
+            planned = {s.key for s in planned_on.sstables}
+            for s in self.sstables:
+                later_flush = s.level == 0 and s.created_seq > planned_on.seq
+                if s.key not in planned and not later_flush:
+                    raise StaleCompaction(f"live file unknown to the plan: {s.key}")
         now = now or _now_iso()
         remaining = [s for s in self.sstables if s.key not in input_keys]
         new_obsolete = (
@@ -164,9 +184,9 @@ class Manifest:
     def with_restored(self, target: Manifest) -> Manifest:
         """Rewind visible state to ``target``'s live set (A2 PITR / restore).
 
-        Adopts target's ``sstables`` but keeps a forward-only ``seq`` (self.seq + 1)
-        so manifest keys stay monotonic and lineage is preserved — a rewind of
-        visible state, not of history. ADR-0005.
+        Adopts target's ``sstables`` but keeps a forward-only ``seq`` so manifest keys
+        stay monotonic and lineage is preserved — a rewind of visible state, not of
+        history. ADR-0005.
 
         Files that stop being live here join the obsolete list, so GC can find them;
         files live in the target leave it. ``flushed_wal_seq`` never goes back: a
@@ -186,8 +206,8 @@ class Manifest:
         )
 
     def live_by_recency(self) -> list[SSTableMeta]:
-        """Live SSTables newest → oldest (descending created_seq)."""
-        return sorted(self.sstables, key=lambda s: (s.created_seq, s.key), reverse=True)
+        """Live SSTables newest → oldest (see ``SSTableMeta.recency``)."""
+        return sorted(self.sstables, key=lambda s: (s.recency, s.key), reverse=True)
 
     def to_json(self) -> bytes:
         doc = {
@@ -332,7 +352,7 @@ class ManifestStore:
         self, unconfirmed: dict[str, int], current: tuple[Manifest, str, str] | None
     ) -> Manifest | None:
         """The manifest of an unconfirmed swap that is current or an ancestor of
-        current, else None. Every commit adds 1 to seq, so the walk can stop at the
+        current, else None. Every commit raises seq, so the walk can stop at the
         lowest unconfirmed seq. One GET per commit made since by other writers."""
         if current is None:
             return None

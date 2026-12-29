@@ -66,13 +66,15 @@ def _patched():
         _QUEUE.clear()
 
 
-def _make_config(durability: str) -> EngineConfig:
+def _make_config(durability: str, strategy: str = "tiered") -> EngineConfig:
     return EngineConfig(
         bucket="mem",
         prefix="t",
         memtable_flush_threshold_bytes=_HUGE,
-        compaction_strategy="tiered",
+        compaction_strategy=strategy,
         tiered_fanout=2,  # small -> `compact` steps actually merge
+        leveled_l0_max=1,  # small -> `compact` steps push files to level 2
+        leveled_fanout=2,
         durability=durability,
         wal_batch_size=1,
     )
@@ -172,6 +174,22 @@ def _swap_indices(op_log: list[tuple[str, str]], current_key: str) -> list[int]:
     return [i for i, (method, key) in enumerate(op_log) if key == current_key and method in writes]
 
 
+def deepest_level(workload: list[Step], strategy: str) -> int:
+    """The deepest level that a run without a fault puts a file on."""
+    config = _make_config("none", strategy)
+    deepest = 0
+    with _patched():
+        _QUEUE[:] = [FaultyStore(InMemoryStore())]
+        engine = Engine.open(config)
+        ctx: dict = {}
+        for step in workload:
+            _apply_step(engine, step, ctx)
+            manifest = engine.current_manifest()
+            levels = [s.level for s in manifest.sstables] if manifest else []
+            deepest = max([deepest, *levels])
+    return deepest
+
+
 _Boundary = tuple[int, dict, set]  # (op-count boundary, committed live, committed-deleted)
 
 
@@ -244,8 +262,36 @@ class ScanReport:
     violations: list[Violation] = field(default_factory=list)
 
 
-def scan_all_crash_points(workload: list[Step], durability: str = "none") -> ScanReport:
-    config = _make_config(durability)
+def _check_engine_reads(
+    backing: InMemoryStore,
+    config: EngineConfig,
+    live: dict[bytes, bytes],
+    deleted: set[bytes],
+    k: int,
+    *,
+    exact: bool,
+) -> list[Violation]:
+    """I7: what the engine itself answers, by scan and by get, equals the model. The
+    other rules read the store without the engine, so they cannot see a wrong read."""
+    _QUEUE[:] = [FaultyStore(backing)]
+    engine = Engine.open(config)
+    scanned = dict(engine.scan())
+    keys = live.keys() | deleted | scanned.keys() if exact else live.keys()
+    return [
+        Violation("I7", k, f"{how} of {key!r}: want {live.get(key)!r} got {got!r}")
+        for key in sorted(keys)
+        for how, got in (("scan", scanned.get(key)), ("get", engine.get(key)))
+        if got != live.get(key)
+    ]
+
+
+def scan_all_crash_points(
+    workload: list[Step],
+    durability: str = "none",
+    strategy: str = "tiered",
+    engine_reads: bool = False,
+) -> ScanReport:
+    config = _make_config(durability, strategy)
     exact = durability == "none"
     with _patched():
         total_ops, boundaries = _instrument(workload, config)
@@ -256,6 +302,11 @@ def scan_all_crash_points(workload: list[Step], durability: str = "none") -> Sca
             violations.extend(
                 check_invariants(backing, config, snapshot, deleted, k, exact=exact)
             )
+            if engine_reads:
+                plain = replace(config, durability="none")  # committed data only, no replay
+                violations.extend(
+                    _check_engine_reads(backing, plain, snapshot, deleted, k, exact=exact)
+                )
     return ScanReport(total_ops, total_ops + 1, violations)
 
 
@@ -316,12 +367,17 @@ def _run_lost_reply(
     return backing, model
 
 
-def scan_lost_replies(workload: list[Step], durability: str = "none") -> ScanReport:
+def scan_lost_replies(
+    workload: list[Step],
+    durability: str = "none",
+    strategy: str = "tiered",
+    engine_reads: bool = False,
+) -> ScanReport:
     """Lose the reply of every storage op in turn (one per run), let another writer
     commit, retry, finish the workload, then check the invariants on the final store.
     The comparison is exact in both modes: without the WAL against the committed
     state, with it against the committed state plus the logged writes."""
-    config = _make_config(durability)
+    config = _make_config(durability, strategy)
     with_wal = durability != "none"
     with _patched():
         total_ops, _ = _instrument(workload, config)
@@ -332,6 +388,10 @@ def scan_lost_replies(workload: list[Step], durability: str = "none") -> ScanRep
             violations.extend(
                 check_invariants(backing, config, live, deleted, k, exact=True, with_wal=with_wal)
             )
+            if engine_reads:
+                violations.extend(
+                    _check_engine_reads(backing, config, live, deleted, k, exact=True)
+                )
     return ScanReport(total_ops, total_ops, violations)
 
 
@@ -423,12 +483,15 @@ _ATTR_MUTATIONS = {
     # M7: never ask whether an unconfirmed swap took effect; just commit again.
     "retry_commits_again": (manifest_mod.ManifestStore, "_find_landed"),
     "drop_batch_log_first": (Engine, "_drop_batch"),
+    "order_by_created_seq_only": (manifest_mod.SSTableMeta, "recency"),
 }
 _ATTR_REPLACEMENTS = {
     "restore_copies_target_lists": _restore_copies_target_lists,
     "restore_keeps_live_files_obsolete": _restore_keeps_live_files_obsolete,
     "retry_commits_again": lambda self, unconfirmed, current: None,
     "drop_batch_log_first": _drop_batch_log_first,
+    # M9: the level does not count (Finding 19).
+    "order_by_created_seq_only": property(lambda self: (0, self.created_seq)),
 }
 
 
@@ -470,10 +533,14 @@ def _mutation_patch(mutation: str):
 
 
 def scan_with_mutation(
-    workload: list[Step], mutation: str, durability: str = "none", scan=scan_all_crash_points
+    workload: list[Step],
+    mutation: str,
+    durability: str = "none",
+    scan=scan_all_crash_points,
+    **scan_options,
 ) -> ScanReport:
     with _mutation_patch(mutation):
-        return scan(workload, durability=durability)
+        return scan(workload, durability=durability, **scan_options)
 
 
 def make_uncommitted_visible_case() -> tuple[InMemoryStore, EngineConfig, dict, set]:
@@ -596,6 +663,24 @@ NAMED_WORKLOADS: dict[str, list[Step]] = {
         ("restore",),
     ],
 }
+
+# Run with strategy="leveled" (level 0 holds 1 file, deeper levels 2). The other
+# workloads never leave level 1, so they cannot show a wrong order between levels.
+LEVELED_WORKLOAD: list[Step] = [
+    # The old t and u end up on level 2 (file b..u).
+    ("put", "b", _b("1")), ("put", "t", _b("old")), ("put", "u", _b("old")), ("flush",),
+    ("compact",),
+    ("put", "v", _b("1")), ("flush",), ("compact",),
+    ("put", "w", _b("1")), ("flush",), ("compact",), ("compact",),
+    # Newer: t overwritten, u deleted. Merged into the level 1 file s..v.
+    ("put", "s", _b("1")), ("put", "t", _b("new")), ("del", "u"), ("put", "v", _b("2")),
+    ("flush",), ("compact",),
+    # The file a..c is pushed onto b..u on level 2 and must not outrank s..v.
+    ("put", "a", _b("1")), ("put", "c", _b("1")), ("flush",), ("compact",), ("compact",),
+    # The file s..v is pushed onto a..u, which merges both versions of t and u.
+    ("put", "x", _b("1")), ("flush",), ("compact",), ("compact",),
+    ("gc",),
+]
 
 
 # --------------------------------------------------------------------------- #

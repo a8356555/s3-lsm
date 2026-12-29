@@ -122,16 +122,19 @@ def walk_recovered_state(backing: InMemoryStore, config: EngineConfig) -> Recove
 
     try:
         doc = json.loads(manifest_blob[0])
-        entries = [(s["key"], int(s["created_seq"])) for s in doc["sstables"]]
+        entries = [
+            (s["key"], (-int(s["level"]), int(s["created_seq"]))) for s in doc["sstables"]
+        ]
     except (ValueError, KeyError) as e:
         state.structural.append(f"manifest {manifest_key!r} unparseable: {e!r}")
         return state
     state.manifest_doc = doc
 
-    # Newest-wins by (created_seq, key): merge oldest -> newest so later writes win,
-    # exactly mirroring Engine.live_by_recency (descending, first-source-wins).
+    # Merge oldest -> newest so later writes win: the deepest level first, inside a level
+    # the lowest created_seq first. Until 2026-12-29 this walk sorted by created_seq
+    # alone, the same wrong rule as the engine, so it could not have seen Finding 19.
     merged: dict[bytes, object] = {}
-    for sst_key, _seq in sorted(entries, key=lambda e: (e[1], e[0])):
+    for sst_key, _rank in sorted(entries, key=lambda e: (e[1], e[0])):
         blob = backing.try_get_with_etag(sst_key)
         if blob is None:
             state.structural.append(f"manifest references missing SSTable {sst_key!r}")
@@ -142,7 +145,7 @@ def walk_recovered_state(backing: InMemoryStore, config: EngineConfig) -> Recove
             state.structural.append(f"manifest references corrupt SSTable {sst_key!r}: {e}")
             continue
         for k, v in reader.items():
-            merged[k] = v  # bytes | TOMBSTONE ; newer created_seq overwrites
+            merged[k] = v  # bytes | TOMBSTONE ; the newer file overwrites
 
     for k, v in merged.items():
         if isinstance(v, bytes):

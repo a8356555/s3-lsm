@@ -1,7 +1,7 @@
 """Engine — put/get/delete/scan/flush + compaction + GC orchestration.
 
 Write path:  put/delete → MemTable (+ optional WAL) → flush → SSTable → CAS commit.
-Read path:   MemTable → live SSTables by descending created_seq, first source wins
+Read path:   MemTable → live SSTables newest first (lower level first), first source wins
              (a tombstone wins as "deleted"). Range scan merges the same sources.
 """
 
@@ -265,7 +265,8 @@ class Engine:
     def maybe_compact(self) -> CompactionStats | None:
         """Run one compaction job if the strategy wants one; else None.
 
-        Also None if another commit replaced the job's inputs during the merge. The
+        Also None if another commit replaced the job's inputs during the merge, or
+        added a file other than a flush (another compaction, a restore). The
         merged object then stays in the bucket as an orphan (ADR-0003). It is not
         deleted here: a swap that succeeded but whose reply was lost looks the same,
         and then the object is live."""
@@ -287,7 +288,7 @@ class Engine:
         now = _now_iso()
         try:
             self._manifests.commit(
-                lambda base: base.with_compaction(input_keys, outputs, now)
+                lambda base: base.with_compaction(input_keys, outputs, now, planned_on=manifest)
             )
         except StaleCompaction as e:
             _log.info("compaction dropped: %s", e)

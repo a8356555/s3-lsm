@@ -2,9 +2,8 @@
 
 On object storage, compaction = read old objects + write a new object + swap the
 manifest; the old objects are retired to ``obsolete`` and deleted later (delayed
-deletion, ADR-0003). The executor merges by key with **highest created_seq wins**
-and stamps the output's created_seq = max(input created_seq) so it never shadows
-fresher data living in a non-input SSTable (see docs/phases/phase-2-plan.md §0/§6).
+deletion, ADR-0003). The executor merges by key; the newest input wins: the lower
+level, inside a level the higher created_seq (docs/phases/phase-2-plan.md §0).
 """
 
 from __future__ import annotations
@@ -99,11 +98,11 @@ class LeveledStrategy:
 def merge_entries(
     inputs: list[tuple[SSTableMeta, SSTableReader]], *, drop_tombstones: bool
 ) -> tuple[list[tuple[bytes, Lookup]], CompactionStats]:
-    """Pure merge: newest (highest created_seq) wins per key.
+    """Pure merge: the newest input (``SSTableMeta.recency``) wins per key.
 
     Separated from I/O so it can be unit-tested without a store.
     """
-    merged: dict[bytes, tuple[int, Lookup]] = {}
+    merged: dict[bytes, tuple[tuple[int, int], Lookup]] = {}
     entries_in = 0
     inputs_read = 0
     for meta, reader in inputs:
@@ -111,10 +110,10 @@ def merge_entries(
         for key, value in reader.items():
             entries_in += 1
             prev = merged.get(key)
-            if prev is None or meta.created_seq >= prev[0]:
-                merged[key] = (meta.created_seq, value)
+            if prev is None or meta.recency >= prev[0]:
+                merged[key] = (meta.recency, value)
 
-    out_items = [(k, v) for k, (_seq, v) in sorted(merged.items())]
+    out_items = [(k, v) for k, (_recency, v) in sorted(merged.items())]
     tombstones_dropped = 0
     if drop_tombstones:
         before = len(out_items)
