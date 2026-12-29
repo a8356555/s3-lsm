@@ -1,4 +1,4 @@
-"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17).
+"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17, 20, 21).
 
 In-memory model of S3, not MinIO. E2 "before" needs the old commit and is only in
 docs/experiments.json.
@@ -6,7 +6,14 @@ docs/experiments.json.
 
 from __future__ import annotations
 
-from benchmarks.experiments import damaged_data, deletes, lost_updates, wal_batches
+from benchmarks.experiments import (
+    damaged_data,
+    deletes,
+    key_order,
+    lost_updates,
+    small_files,
+    wal_batches,
+)
 
 
 def test_e1_version_check_keeps_every_increment_and_rejects_unrelated_writers():
@@ -45,6 +52,7 @@ def test_e3_a_crash_loses_at_most_one_unwritten_batch():
     assert rows[None]["most_acknowledged_writes_lost"] == 40  # no log: everything
     for batch in (1, 10, 40):
         assert rows[batch]["wal_objects"] == 40 // batch
+        assert rows[batch]["wal_puts_per_million_writes"] == 1_000_000 // batch
         assert rows[batch]["most_acknowledged_writes_lost"] == batch - 1
     assert rows[1]["wal_bytes"] > rows[40]["wal_bytes"] > 2 * r["key_plus_value_bytes"]
 
@@ -68,3 +76,40 @@ def test_e4_deletes_cost_more_until_a_full_compaction_and_gc():
         assert gc["bucket_bytes"] < loaded["bucket_bytes"]
     tiered = {row["stage"]: row for row in r["strategies"]["tiered"]}
     assert tiered["after normal compaction"]["tombstones_in_live_sstables"] == r["deleted"]
+
+
+def test_e5_small_files_cost_manifest_bytes_and_requests_and_gc_keeps_manifests():
+    r = small_files(rows=1000, per_flush=(10, 100, 1000), gets=10)
+    assert r == small_files(rows=1000, per_flush=(10, 100, 1000), gets=10)  # reproducible
+    cell = {(c["compaction"], c["rows_per_flush"]): c for c in r["cells"]}
+    small, one = cell[False, 10]["before_gc"], cell[False, 1000]["before_gc"]
+    assert (small["live_sstables"], one["live_sstables"]) == (100, 1)
+    # Each manifest lists every live file, so the sum grows with the square of the flushes.
+    assert small["manifest_bytes"] > 5 * r["key_plus_value_bytes"] > 100 * one["manifest_bytes"]
+    assert small["scan_requests"] > 20 * one["scan_requests"]
+    assert small["get_requests_mean"] > 5 * one["get_requests_mean"]
+    assert cell[True, 10]["before_gc"]["scan_requests"] < small["scan_requests"] / 5
+    for c in r["cells"]:
+        before, after = c["before_gc"], c["after_gc"]
+        assert after["live_sstables"] == after["sstable_objects"] == before["live_sstables"]
+        # GC deletes no manifest. If it deleted a file, it wrote one manifest more.
+        written = 1 if c["sstables_deleted_by_gc"] else 0
+        assert after["manifest_objects"] == before["manifest_objects"] + written
+
+
+def test_e6_a_key_order_helps_only_the_question_it_starts_with():
+    r = key_order(events=4000, customers=20, per_flush=400)
+    assert r == key_order(events=4000, customers=20, per_flush=400)  # reproducible
+    cell = {(c["compaction"], c["layout"], c["question"]): c for c in r["cells"]}
+    recent, customer = "last 1% of time", "one customer"
+    for compaction in (False, True):
+        by_time = cell[compaction, "time first", recent]
+        by_customer = cell[compaction, "customer first", customer]
+        full = cell[compaction, "time first", customer]
+        assert by_time["sstables_opened"] == 1
+        # Every flush holds every customer: all files are opened, but only partly read.
+        assert by_customer["sstables_opened"] == by_customer["live_sstables"] > 1
+        assert by_customer["requests"] == full["requests"]
+        assert by_time["bytes"] < by_customer["bytes"] < full["bytes"] / 2
+        for question in (recent, customer):
+            assert cell[compaction, "random id", question]["bytes"] >= full["bytes"]

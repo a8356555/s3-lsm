@@ -1,4 +1,4 @@
-"""Four experiments, in counts and bytes. No latency, no randomness between runs.
+"""Six experiments, in counts and bytes. No latency, no randomness between runs.
 
     ./.venv/bin/python benchmarks/experiments.py            # writes docs/experiments.json
     ./.venv/bin/python benchmarks/experiments.py --minio    # also repeats one cell on MinIO
@@ -8,6 +8,8 @@ E1 lost updates      two engines add 1 to the same counter, with and without
 E2 damaged data      flip every byte of a small SSTable, before and after checksums
 E3 log batch size    WAL objects, bytes, and acknowledged writes lost in a crash
 E4 deletes           what a range scan and the bucket cost after deleting 90% of a range
+E5 small files       the same 10,000 rows, flushed every 10 to 10,000 rows
+E6 key order         the same 20,000 events under three key layouts, asked two questions
 
 Everything runs on the in-memory model of S3 from tests/ (tests/crash/faulty_store.py),
 which counts requests and bytes at the store interface. That is a model, not MinIO:
@@ -315,6 +317,8 @@ def wal_batches(writes: int = 1000, batch_sizes: tuple[int, ...] = (1, 10, 100, 
                 "wal_batch_size": batch or None,
                 "wal_objects": len(wal_sizes),
                 "wal_bytes": sum(wal_sizes),
+                # Scaled up from this run; WAL PUTs only, no flush and no WAL cleanup.
+                "wal_puts_per_million_writes": len(wal_sizes) * 1_000_000 // writes,
                 "storage_requests": store.op_count,
                 "crashes": store.op_count + 1,
                 "most_acknowledged_writes_lost": worst["lost"],
@@ -487,6 +491,156 @@ def deletes(n_keys: int = 20_000, per_flush: int = 2_000) -> dict:
     return out
 
 
+# -- E5: small files -------------------------------------------------------------------
+
+
+def _compact_all(engine) -> None:
+    while engine.maybe_compact() is not None:
+        pass
+
+
+def small_files(
+    rows: int = 10_000, per_flush: tuple[int, ...] = (10, 100, 1_000, 10_000), gets: int = 20
+) -> dict:
+    """Load ``rows`` distinct keys in random order with a flush every n puts, without
+    compaction and with it (tiered, after every flush until nothing is due). Then run GC.
+    Before and after GC: what the bucket holds, a scan of the first 100 keys by a new
+    engine, and ``gets`` gets of stored keys, each by a new engine."""
+    from tests.recording_store import RecordingStore, engine_store
+
+    from s3lsm import Engine, EngineConfig
+
+    cfg = EngineConfig(bucket="mem", prefix="e5", memtable_flush_threshold_bytes=NO_AUTO_FLUSH)
+    sample = random.Random(6).sample(range(rows), gets)
+
+    def measure(store) -> dict:
+        size = {k: len(body) for k, (body, _) in store.objects.items()}
+        manifests = [n for k, n in size.items() if "/manifest/" in k]
+        reader = Engine.open(cfg)
+        live = reader.current_manifest().sstables
+        store.reads.clear()
+        reader = Engine.open(cfg)
+        assert len(list(reader.scan(key(0), key(100)))) == 100
+        scan = [n for _, n in store.reads]
+        per_get = []
+        for i in sample:
+            store.reads.clear()
+            assert Engine.open(cfg).get(key(i)) is not None
+            per_get.append([n for _, n in store.reads])
+        return {
+            "live_sstables": len(live),
+            "live_sstable_bytes": sum(s.size_bytes for s in live),
+            "sstable_objects": sum(1 for k in size if "/sstable/" in k),
+            "manifest_objects": len(manifests),
+            "manifest_bytes": sum(manifests),
+            "current_manifest_bytes": len(reader.current_manifest().to_json()),
+            "bucket_bytes": sum(size.values()),
+            "scan_requests": len(scan),
+            "scan_bytes": sum(scan),
+            "scan_sstables_opened": reader.last_scan_sstables_opened,
+            "get_requests_mean": round(sum(len(g) for g in per_get) / gets, 2),
+            "get_requests_min_max": [min(map(len, per_get)), max(map(len, per_get))],
+            "get_bytes_mean": round(sum(map(sum, per_get)) / gets),
+        }
+
+    cells = []
+    for compaction in (False, True):
+        for n in per_flush:
+            store = RecordingStore()
+            rng = random.Random(5)
+            with engine_store(store):
+                engine = Engine.open(cfg)
+                order = list(range(rows))
+                rng.shuffle(order)
+                for done, i in enumerate(order, 1):
+                    engine.put(key(i), rng.randbytes(VALUE_BYTES))
+                    if done % n == 0:
+                        engine.flush()
+                        if compaction:
+                            _compact_all(engine)
+                before = measure(store)
+                later = datetime.now(UTC) + timedelta(days=1)
+                deleted = engine.collect_garbage(grace_seconds=0, now=later)
+                cells.append(
+                    {
+                        "compaction": compaction,
+                        "rows_per_flush": n,
+                        "before_gc": before,
+                        "sstables_deleted_by_gc": len(deleted),
+                        "after_gc": measure(store),
+                    }
+                )
+    payload = rows * (len(key(0)) + VALUE_BYTES)
+    return {"rows": rows, "key_plus_value_bytes": payload, "gets": gets, "cells": cells}
+
+
+# -- E6: key order -----------------------------------------------------------------------
+
+
+def key_order(events: int = 20_000, customers: int = 100, per_flush: int = 2_000) -> dict:
+    """The same events, arriving in time order, stored under three keys. Two questions,
+    each asked by a new engine: the last 1% of time, and one customer. The scan uses a
+    key range when the layout allows one; else it reads everything and filters."""
+    from tests.recording_store import RecordingStore, engine_store
+
+    from s3lsm import Engine, EngineConfig
+
+    cfg = EngineConfig(bucket="mem", prefix="e6", memtable_flush_threshold_bytes=NO_AUTO_FLUSH)
+    rng = random.Random(7)
+    data = [
+        (t, rng.randrange(customers), f"{rng.getrandbits(64):016x}", rng.randbytes(80))
+        for t in range(events)
+    ]
+    layouts = {
+        "time first": lambda t, c, rid: f"{t:08d}/c{c:03d}",
+        "customer first": lambda t, c, rid: f"c{c:03d}/{t:08d}",
+        "random id": lambda t, c, rid: rid,
+    }
+    since, customer = events - events // 100, 7
+    questions = {
+        "last 1% of time": lambda t, c: t >= since,
+        "one customer": lambda t, c: c == customer,
+    }
+    ranges = {
+        ("time first", "last 1% of time"): (f"{since:08d}", None),
+        ("customer first", "one customer"): (f"c{customer:03d}/", f"c{customer:03d}0"),
+    }
+    cells = []
+    for compaction in (False, True):
+        for layout, make_key in layouts.items():
+            store = RecordingStore()
+            with engine_store(store):
+                engine = Engine.open(cfg)
+                for n, (t, c, rid, noise) in enumerate(data, 1):
+                    engine.put(make_key(t, c, rid), f"{t:08d}|{c:03d}|".encode() + noise)
+                    if n % per_flush == 0:
+                        engine.flush()
+                        if compaction:
+                            _compact_all(engine)
+                live = engine.current_manifest().sstables
+                for question, wanted in questions.items():
+                    reader = Engine.open(cfg)
+                    store.reads.clear()
+                    found = 0
+                    for _, v in reader.scan(*ranges.get((layout, question), (None, None))):
+                        found += wanted(int(v[:8]), int(v[9:12]))
+                    assert found == sum(wanted(t, c) for t, c, _, _ in data)
+                    cells.append(
+                        {
+                            "compaction": compaction,
+                            "layout": layout,
+                            "question": question,
+                            "uses_a_key_range": (layout, question) in ranges,
+                            "rows_found": found,
+                            "sstables_opened": reader.last_scan_sstables_opened,
+                            "live_sstables": len(live),
+                            "requests": len(store.reads),
+                            "bytes": sum(n for _, n in store.reads),
+                        }
+                    )
+    return {"events": events, "customers": customers, "per_flush": per_flush, "cells": cells}
+
+
 # -- driver ----------------------------------------------------------------------------
 
 
@@ -544,6 +698,10 @@ def main() -> None:
     report["e3_wal_batches"] = wal_batches()
     print("E4 deletes ...", flush=True)
     report["e4_deletes"] = deletes()
+    print("E5 small files ...", flush=True)
+    report["e5_small_files"] = small_files()
+    print("E6 key order ...", flush=True)
+    report["e6_key_order"] = key_order()
     if args.minio:
         print("E3 cell on MinIO ...", flush=True)
         report["e3_minio_cross_check"] = wal_cell_on_minio()
