@@ -54,7 +54,13 @@ class WalWriter:
     def append(self, op: str, key: bytes, value: bytes | None) -> None:
         self._batch.append((op, key, value))
         if len(self._batch) >= self._config.wal_batch_size:
-            self.flush_batch()
+            try:
+                self.flush_batch()
+            except Exception:
+                # The caller's put raises, so this op must not ride along in a later
+                # batch. If the write did reach the store, replay still returns it.
+                self._batch.pop()
+                raise
 
     def flush_batch(self) -> str | None:
         """Write the pending batch as one WAL object. Returns its key, or None."""
