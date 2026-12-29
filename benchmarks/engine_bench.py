@@ -4,12 +4,9 @@
     ./.venv/bin/python benchmarks/engine_bench.py
 
 Compares two versions of src/: "before" (a git commit, extracted to a temporary
-directory) and "after" (this working tree). Both read the same objects, written once
-by the "before" version. Each measurement runs in its own process.
-
-Since the checksum format (S3L3, 2026-12-29) the reader rejects S3L2 objects, so
---baseline must name a commit that writes S3L3. The default baseline does not; the
-read comparison has not been run since that change.
+directory) and "after" (this working tree). Each version reads objects that it wrote
+itself, with the same keys and values: the default baseline writes format S3L2, which
+the current reader rejects. Each measurement runs in its own process.
 
 Requests and bytes are counted in botocore's event hooks, outside the engine, so the
 same counter works for every version. "Bytes" are object bytes in GET responses
@@ -401,7 +398,7 @@ def main() -> None:
         archive.extractall(tmp, filter="data")
         src = {"before": Path(tmp).resolve() / "src", "after": REPO / "src"}
         try:
-            sizes = run_worker(src["before"], "load", prefix)
+            sizes = {v: run_worker(src[v], "load", f"{prefix}/{v}") for v in src}
             read_runs: dict[str, list] = {"before": [], "after": []}
             contended: dict[str, list] = {"before": [], "after": []}
             for name, results in (("reads", read_runs), ("contention", contended)):
@@ -409,7 +406,8 @@ def main() -> None:
                     # Swap the order every run, so neither version always goes second.
                     for version in ("before", "after") if i % 2 == 0 else ("after", "before"):
                         print(f"{name} {i + 1}/{opts.runs}: {version}", file=sys.stderr)
-                        results[version].append(run_worker(src[version], name, prefix))
+                        own = f"{prefix}/{version}"
+                        results[version].append(run_worker(src[version], name, own))
             compactions = []
             for strategy in ("tiered", "leveled"):
                 for seed in (1, 2, 3):
