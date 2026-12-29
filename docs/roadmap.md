@@ -13,6 +13,9 @@
   commit retry limit with random waits, tiered vs leveled on local MinIO
   (FINDINGS 11–13).
 
+- **Order of files, format check, two more experiments** (2026-12-29): leveled compaction
+  no longer returns old values, a newer manifest format is refused, the crash scan reaches
+  level 2, and small files and key order are measured (FINDINGS 19–22).
 - **Correctness fixes and experiments** (2026-12-29): five bugs fixed (GC grace across
   branches, SSTable checksums, a commit with a lost reply, two in restore), the crash
   scan extended with restore workloads and a lost-reply fault, an optional version
@@ -21,12 +24,14 @@
 ## Not done (no date set)
 
 - Real-S3 run: commit latency compared with MinIO
+- Leveled compaction below level 1 on MinIO, and a benchmark that reaches it
 - The fixes and experiments of 2026-12-29 on MinIO (they ran on the in-memory model)
-- Engine benchmark with the checksum format (FINDINGS 11–13 predate it)
+- Latency with the checksum format (FINDINGS 11–13: counts are current, latency predates it)
 - Block cache (a warm hit fetches its block every time)
-- Cost per million writes against flush batch size
+- Cost per million writes against flush batch size (WAL PUTs per million writes are counted)
 - Latency of range scans and of the WAL; larger data sizes
-- Cleanup of orphan objects and old manifests
+- Cleanup of orphan objects
+- Cleanup of old manifests (98.8% of the bucket with a flush every 10 rows, FINDINGS 20)
 - A call for a full compaction, so that tombstones can be dropped on request
 - Conflict detection per key (the version check is per branch)
 - Checksums for manifests, pointers and WAL objects; repair of a damaged SSTable

@@ -1,7 +1,7 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-12-29, branch `feat/correctness-and-experiments` (not merged), on top
-> of `main` at `0380162`
+> Updated: 2026-12-29, branch `fix/level-order-and-layout` (not merged), on top of `main`
+> at `335e079`
 
 ## Goal
 
@@ -26,7 +26,13 @@ S3 conditional writes and measure what that costs.
   CRC32 checksums, old format rejected; `flush(expected_seq=…)`; crash scan extended
   to 562 crashes and 562 lost replies over 10 workloads; `benchmarks/experiments.py`
   (FINDINGS 14–17). All on the in-memory model of S3.
-- **Tests:** 181 collected. 162 run without Docker; 19 need MinIO. All 181 passed with
+- **Order of files, format check, two experiments** (2026-12-29): leveled compaction no
+  longer returns old values (FINDINGS 19), three related fixes for restore and for a change
+  of strategy, a newer `format_version` is refused (FINDINGS 22), the crash scan covers a
+  leveled workload down to level 2 (797 crashes, 797 lost replies over 11 workloads),
+  experiments on small files and key order (FINDINGS 20, 21), and the request and byte
+  counts of FINDINGS 11 and 13 measured again on MinIO.
+- **Tests:** 296 collected. 277 run without Docker; 19 need MinIO. All 296 passed with
   MinIO running on 2026-12-29.
   CI runs lint and the full suite.
 
@@ -41,8 +47,9 @@ S3 conditional writes and measure what that costs.
 ## Not done
 
 Real-S3 measurements, cost figures, a block cache, orphan cleanup, and a MinIO run
-of the 2026-12-29 work. FINDINGS 11–13 were measured before the checksum format and
-not repeated. Full list:
+of the 2026-12-29 work. The latency in FINDINGS 11–13 is from before the checksum format.
+Old manifests are never deleted. Leveled compaction below level 1 never ran on MinIO.
+Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 
 ## Environment notes

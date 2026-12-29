@@ -1,6 +1,8 @@
 # Phase 2 Plan — read/write path completion (interface contracts + task list)
 
-> Status: implemented 2026-07-12 (`18ad43a`, `f9ced8f`, `cdb9122`). Kept as written before the build.
+> Status: implemented 2026-07-12 (`18ad43a`, `f9ced8f`, `cdb9122`). Kept as written before the build,
+> except §0: its order rule was wrong for leveled compaction and was replaced on 2026-12-29.
+> The parts of §5, §6 and §9 that repeat the old rule are marked.
 
 > Layer ① of the two-layer protocol: freeze contracts + red-test plan before
 > implementing. Scope (Phase 2): tombstone/delete · compaction
@@ -14,17 +16,44 @@
 
 ## 0. Recency model (the load-bearing new concept)
 
-Compaction and multi-level reads need a per-SSTable recency rank. Each
-`SSTableMeta` carries **`created_seq`**: the manifest `seq` at which its data
-became live. Newer = higher `created_seq`. The read path scans sources in
-**descending `created_seq`** (MemTable first, always newest); the first source
-returning a non-`None` result (value OR tombstone) wins.
+When two SSTables hold the same key, the engine must know which value is newer. The
+rule, in `SSTableMeta.recency`, used by `get`, `scan` and the compaction merge:
 
-- flush → output `created_seq = new_manifest.seq` (newest thing in the tree).
-- compaction → output `created_seq = max(created_seq of inputs)` (NOT the commit
-  seq — the merged data is only as new as its newest input; using the commit seq
-  would let a compaction output wrongly shadow a fresher value sitting in a
-  non-input SSTable).
+1. The MemTable is newer than every SSTable.
+2. A file on a **lower level** is newer than a file on a higher level.
+3. Inside one level, the file with the **higher `created_seq`** is newer.
+
+The first source that returns a value or a tombstone wins. `created_seq` is the `seq`
+of the commit that wrote the file, for a flush and for a compaction.
+
+**Why it holds for both strategies.** A flush writes the newest data to level 0 with the
+highest `created_seq`. A compaction moves data from level L to level L+1. The rule stays
+true if the output is older than everything left on level L that shares a key with it,
+and newer than everything left on level L+1 that shares a key with it.
+
+- **Tiered** takes every file of level L. Only files flushed during the merge can be left
+  on level 0, and they are newer. Everything on level L+1 came from level L earlier, so
+  it is older, and the output has a higher `created_seq`.
+- **Leveled, level 0 to 1** takes every file of level 0, as above, and every file of
+  level 1 that overlaps them. No file that shares a key is left on level 1.
+- **Leveled, level L to L+1** takes one file. The files of a level do not overlap, so no
+  file that shares a key with it is left on level L. The files of level L+1 that overlap
+  it go into the merge. A file left on level L can still overlap those, and it is newer.
+  This is the case the old rule got wrong.
+- **After a change of strategy** tiered has left overlapping files on level 1 and deeper.
+  Leveled therefore also takes every file that overlaps a picked one, on both levels.
+
+**What a compaction checks at commit.** The argument uses the live files at the time of
+the plan. The commit is dropped (`StaleCompaction`) if an input is gone, or if a file is
+live that the plan did not know and that is not a later flush. A restore can cause the
+second case: it can put older files back on the level of the inputs, and the output one
+level down would then rank below them.
+
+**The rule until 2026-12-29.** Only `created_seq` counted, and a compaction output got the
+highest `created_seq` of its inputs. That is correct for tiered. It is wrong for leveled
+from level 2 on (FINDINGS, Finding 19): a push to level 2 merges a file P with an older
+file Q, the output gets P's number, and it then outranks a file on level 1 that is newer
+than Q and shares keys with Q only.
 
 ## 1. `record.py` — value/tombstone algebra
 
@@ -120,7 +149,7 @@ class Manifest:
     def with_compaction(self, input_keys: set[str], outputs: list[SSTableMeta],
                         now: str) -> Manifest            # swap inputs→outputs, inputs→obsolete
     def with_gc(self, deleted_keys: set[str]) -> Manifest# drop obsolete entries
-    def live_by_recency(self) -> list[SSTableMeta]       # sstables sorted created_seq desc
+    def live_by_recency(self) -> list[SSTableMeta]       # sstables newest first (§0)
 ```
 `format_version`→2; JSON adds `level`, `created_seq`, `obsolete[]`.
 `ManifestStore.commit(apply_fn)` is unchanged and reused by flush/compaction/gc.
@@ -150,8 +179,8 @@ def execute_compaction(job, store, config, *, drop_tombstones: bool
                        ) -> tuple[list[SSTableMeta], CompactionStats]: ...
 ```
 Executor: read every input blob (counter `inputs_read` must equal `len(inputs)`),
-k-way merge by key with **highest `created_seq` wins** per key; output
-`created_seq = max(input created_seq)`, `level = job.output_level`.
+k-way merge by key, the newest input wins per key (§0, changed 2026-12-29); output
+`level = job.output_level`, `created_seq` = the seq of the commit.
 **Tombstone GC rule (conservative, ADR-0003):** `drop_tombstones` is True only
 when the job's inputs are **all** live SSTables (full compaction) — then a
 tombstone cannot be shadowing an older value elsewhere. Otherwise tombstones are

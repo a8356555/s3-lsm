@@ -1,0 +1,408 @@
+{
+ "before_commit": "6f4693041a94ac8dd041e59261624d81a03eaf0e",
+ "after_commit": "357d7acaf0ea837531f1a2aba94a9622069fba1b",
+ "after_src_has_uncommitted_changes": false,
+ "date": "2026-12-29",
+ "read_sstable_sizes": {
+  "before": {
+   "overlapping": [
+    960210,
+    960210,
+    960210,
+    960210,
+    960210,
+    960210,
+    960210,
+    960210
+   ],
+   "compacted": [
+    7681072
+   ]
+  },
+  "after": {
+   "overlapping": [
+    961126,
+    961126,
+    961126,
+    961126,
+    961126,
+    961126,
+    961126,
+    961126
+   ],
+   "compacted": [
+    7688352
+   ]
+  }
+ },
+ "reads": {
+  "before": {
+   "overlapping": {
+    "held_bytes": 7681680,
+    "first_n_gets": {
+     "1": [
+      4,
+      1923274
+     ],
+     "10": [
+      28,
+      7710220
+     ],
+     "100": [
+      208,
+      7967080
+     ],
+     "1000": [
+      2008,
+      10535680
+     ]
+    },
+    "cold hit": {
+     "gets": 20,
+     "requests_per_get": 7.05,
+     "bytes_per_get": 4851914.5
+    },
+    "cold miss": {
+     "gets": 20,
+     "requests_per_get": 10,
+     "bytes_per_get": 7684534
+    },
+    "warm hit": {
+     "gets": 200,
+     "requests_per_get": 2,
+     "bytes_per_get": 2854
+    },
+    "warm miss": {
+     "gets": 200,
+     "requests_per_get": 2,
+     "bytes_per_get": 2854
+    }
+   },
+   "compacted": {
+    "held_bytes": 7681072,
+    "first_n_gets": {
+     "1": [
+      3,
+      7682954
+     ],
+     "10": [
+      21,
+      7699892
+     ],
+     "100": [
+      201,
+      7869272
+     ],
+     "1000": [
+      2001,
+      9563072
+     ]
+    },
+    "cold hit": {
+     "gets": 20,
+     "requests_per_get": 3,
+     "bytes_per_get": 7682954
+    },
+    "cold miss": {
+     "gets": 20,
+     "requests_per_get": 3,
+     "bytes_per_get": 7682954
+    },
+    "warm hit": {
+     "gets": 200,
+     "requests_per_get": 2,
+     "bytes_per_get": 1882
+    },
+    "warm miss": {
+     "gets": 200,
+     "requests_per_get": 2,
+     "bytes_per_get": 1882
+    }
+   }
+  },
+  "after": {
+   "overlapping": {
+    "held_bytes": 181328,
+    "first_n_gets": {
+     "1": [
+      5,
+      72509
+     ],
+     "10": [
+      30,
+      311550
+     ],
+     "100": [
+      213,
+      706977
+     ],
+     "1000": [
+      2040,
+      4630860
+     ]
+    },
+    "cold hit": {
+     "gets": 20,
+     "requests_per_get": 8.05,
+     "bytes_per_get": 172451.4
+    },
+    "cold miss": {
+     "gets": 20,
+     "requests_per_get": 10.2,
+     "bytes_per_get": 265813.8
+    },
+    "warm hit": {
+     "gets": 200,
+     "requests_per_get": 2.025,
+     "bytes_per_get": 4359.225
+    },
+    "warm miss": {
+     "gets": 200,
+     "requests_per_get": 1.055,
+     "bytes_per_get": 354.095
+    }
+   },
+   "compacted": {
+    "held_bytes": 181028,
+    "first_n_gets": {
+     "1": [
+      5,
+      187076
+     ],
+     "10": [
+      23,
+      225362
+     ],
+     "100": [
+      203,
+      608222
+     ],
+     "1000": [
+      2003,
+      4436822
+     ]
+    },
+    "cold hit": {
+     "gets": 20,
+     "requests_per_get": 5,
+     "bytes_per_get": 187076
+    },
+    "cold miss": {
+     "gets": 20,
+     "requests_per_get": 4,
+     "bytes_per_get": 182947
+    },
+    "warm hit": {
+     "gets": 200,
+     "requests_per_get": 2,
+     "bytes_per_get": 4254
+    },
+    "warm miss": {
+     "gets": 200,
+     "requests_per_get": 1.005,
+     "bytes_per_get": 145.645
+    }
+   }
+  }
+ },
+ "compaction": [
+  {
+   "strategy": "tiered",
+   "seed": 1,
+   "flushed_bytes": 14622888,
+   "sstable_bytes_written": 33443920,
+   "write_amplification": 2.2870940405205866,
+   "compactions": 18,
+   "compaction_sstable_gets": 72,
+   "live_sstables_mean": 4.4,
+   "live_sstables_max": 8,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.223333333333333,
+     "bytes_per_get": 8328.711666666666
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.035,
+     "bytes_per_get": 259.6483333333333
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 6.216666666666667,
+     "bytes_per_get": 108211.38333333333
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 7.9,
+     "bytes_per_get": 173593.56666666668
+    }
+   }
+  },
+  {
+   "strategy": "tiered",
+   "seed": 2,
+   "flushed_bytes": 14633172,
+   "sstable_bytes_written": 33434763,
+   "write_amplification": 2.2848609310407886,
+   "compactions": 18,
+   "compaction_sstable_gets": 72,
+   "live_sstables_mean": 4.4,
+   "live_sstables_max": 8,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.2183333333333333,
+     "bytes_per_get": 8306.26
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.0416666666666667,
+     "bytes_per_get": 290.925
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 5.933333333333334,
+     "bytes_per_get": 100288.81666666667
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 7.85,
+     "bytes_per_get": 173063.78333333333
+    }
+   }
+  },
+  {
+   "strategy": "tiered",
+   "seed": 3,
+   "flushed_bytes": 14626735,
+   "sstable_bytes_written": 33403589,
+   "write_amplification": 2.283735160307478,
+   "compactions": 18,
+   "compaction_sstable_gets": 72,
+   "live_sstables_mean": 4.4,
+   "live_sstables_max": 8,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.2316666666666665,
+     "bytes_per_get": 8359.403333333334
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.0316666666666667,
+     "bytes_per_get": 249.635
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 6.433333333333334,
+     "bytes_per_get": 114516.63333333333
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 7.866666666666666,
+     "bytes_per_get": 173162.98333333334
+    }
+   }
+  },
+  {
+   "strategy": "leveled",
+   "seed": 1,
+   "flushed_bytes": 14622888,
+   "sstable_bytes_written": 47888715,
+   "write_amplification": 3.2749149825944097,
+   "compactions": 15,
+   "compaction_sstable_gets": 74,
+   "live_sstables_mean": 2.45,
+   "live_sstables_max": 4,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.235,
+     "bytes_per_get": 8686.24
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.0166666666666666,
+     "bytes_per_get": 184.95
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 5.966666666666667,
+     "bytes_per_get": 98475.9
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 5.366666666666666,
+     "bytes_per_get": 105576.16666666667
+    }
+   }
+  },
+  {
+   "strategy": "leveled",
+   "seed": 2,
+   "flushed_bytes": 14633172,
+   "sstable_bytes_written": 47878042,
+   "write_amplification": 3.271884045373074,
+   "compactions": 15,
+   "compaction_sstable_gets": 74,
+   "live_sstables_mean": 2.45,
+   "live_sstables_max": 4,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.2316666666666665,
+     "bytes_per_get": 8668.341666666667
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.0216666666666667,
+     "bytes_per_get": 209.345
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 5.816666666666666,
+     "bytes_per_get": 94188.53333333334
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 5.333333333333333,
+     "bytes_per_get": 105381.96666666666
+    }
+   }
+  },
+  {
+   "strategy": "leveled",
+   "seed": 3,
+   "flushed_bytes": 14626735,
+   "sstable_bytes_written": 47840112,
+   "write_amplification": 3.2707307543344433,
+   "compactions": 15,
+   "compaction_sstable_gets": 74,
+   "live_sstables_mean": 2.45,
+   "live_sstables_max": 4,
+   "gets": {
+    "warm hit": {
+     "gets": 600,
+     "requests_per_get": 2.24,
+     "bytes_per_get": 8701.485
+    },
+    "warm miss": {
+     "gets": 600,
+     "requests_per_get": 1.0166666666666666,
+     "bytes_per_get": 188.7
+    },
+    "cold hit": {
+     "gets": 60,
+     "requests_per_get": 5.983333333333333,
+     "bytes_per_get": 99581
+    },
+    "cold miss": {
+     "gets": 60,
+     "requests_per_get": 5.333333333333333,
+     "bytes_per_get": 105331.11666666667
+    }
+   }
+  }
+ ]
+}

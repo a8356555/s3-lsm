@@ -97,7 +97,8 @@ only.**
   swept; only keys on the `obsolete` list are deleted. This is the first half of
   the problem in Context above and it stays open. A flush rejected by the version
   check (`flush(expected_seq=…)`) adds a third source: 100 rejections left 100
-  orphan SSTables in FINDINGS, Finding 14. Manifest objects are never deleted either.
+  orphan SSTables in FINDINGS, Finding 14. Manifest objects are never deleted either;
+  with a flush every 10 rows they were 98.8% of the bucket after GC (Finding 20).
 - **What the delay holds, measured.** In FINDINGS, Finding 17, the bucket held 4.0
   (tiered) to 5.4 (leveled) times the live data before GC ran and 1.12 times after,
   for 20,000 keys on the in-memory store. This is the first number for the storage

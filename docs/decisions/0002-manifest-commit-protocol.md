@@ -68,6 +68,12 @@ swapped with `If-Match` (`If-None-Match:*` to bootstrap).**
   crash scan (FINDINGS, Finding 10, M1).
 - **Old manifests stay in place.** Branches and restore (ADR-0005) were later built
   on this without changing the commit loop.
+- **Format version** (since 2026-12-29). A manifest or pointer with a higher
+  `format_version` than the code supports raises `UnsupportedFormat` on every read path,
+  so an old engine cannot write it back without the fields it does not know (FINDINGS,
+  Finding 22).
+- **Every manifest lists every live file**, so manifest bytes grow with the square of the
+  number of commits: 138.8 MB for 1.16 MB of rows with a flush every 10 rows (Finding 20).
 - **Cost.** Every `get` reads the pointer; the manifest is read again only when the
   pointer names one the engine does not hold (one-entry cache, added 2026-12-28). All
   writers queue on one pointer: 2.61× attempts at 8 writers in the spike. A

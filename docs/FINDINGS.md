@@ -5,9 +5,31 @@
 > the measurements in this repo. Each one names the file it rests on.
 >
 > Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10), the
-> branching results (A2) and Findings 14–18 use an in-memory model of S3; one cell of
+> branching results (A2) and Findings 14–22 use an in-memory model of S3; one cell of
 > Finding 16 was repeated on MinIO. Nothing here was measured on real S3; see
 > [Limitations](#limitations).
+
+## Index
+
+Numbers follow the order in which the work was done. Findings 5 to 8 are short entries in
+one list, and the branching results have their own numbers, F-A2-1 to F-A2-4.
+
+| Finding | Subject | Ran on |
+|---|---|---|
+| 1–4 | [Conditional writes, latency, 8 writers, crash during a flush](#finding-1--conditional-write-cas-actually-works-and-is-version-gated) | MinIO |
+| 5–8 | [Read pruning, compaction, log, delayed deletion](#phase-2--mechanisms-tested-not-benchmarked) | tests |
+| 9, 10 | [Crash scan, and proof that it can fail](#phase-a3--crash-consistency-proven-at-every-io-op-boundary) | model |
+| F-A2-1 to F-A2-4 | [Branches and restore](#a2--time-travel--branching-the-immutable-manifest-free-lunch-and-its-one-bill) | model |
+| 11–13 | [Range requests, commit retry, tiered against leveled](#engine-measurements-2026-12-28) | MinIO |
+| 14 | [Lost updates](#finding-14--two-writers-lose-half-their-updates-unless-flush-checks-the-version) | model |
+| 15 | [Damaged bytes](#finding-15--a-damaged-byte-is-now-an-error-before-64-of-them-were-silent) | model |
+| 16 | [Log batch size](#finding-16--a-larger-log-batch-saves-requests-not-bytes-and-loses-up-to-batch--1-writes) | model |
+| 17 | [Cost of deletes](#finding-17--deleting-90-of-a-range-makes-its-scan-and-the-bucket-larger-first) | model |
+| 18 | [Five bugs the first crash scan did not cover](#finding-18--five-bugs-that-the-378-crash-scan-did-not-cover-and-why) | model |
+| 19 | [Leveled compaction returned old values](#finding-19--leveled-compaction-returned-old-values-and-the-crash-scan-reported-0-violations) | model |
+| 20 | [Small files](#finding-20--a-flush-every-10-rows-writes-100-times-more-manifest-bytes-than-data) | model |
+| 21 | [Key order](#finding-21--a-key-order-helps-only-the-question-it-starts-with) | model |
+| 22 | [Newer file formats](#finding-22--a-manifest-from-a-newer-format-was-read-and-rewritten) | model |
 
 ---
 
@@ -150,7 +172,11 @@ the WAL on, replays the log. The costs: the orphan object is never deleted
 
 ### Finding 9 — recovery invariants hold at 100% of IO-op crash boundaries
 
-**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 54 passed;
+**This scan reported 0 violations while leveled compaction returned old values**
+(Finding 19). It ran only the tiered strategy, never put a file below level 1, and never
+asked the engine to read. All three are now covered; see "Third addition" below.
+
+**Raw data** (`.venv/bin/python -m pytest tests/test_crash_property.py -q` → 80 passed;
 counts re-measured on 2026-12-29):
 
 | workload | steps | none: ops / crash-points / violations | wal: ops / crash-points / violations |
@@ -197,6 +223,21 @@ a manifest to its child. With the WAL on, the checker also replays the log by ha
 before it compares, so a WAL object that should have been skipped shows up as a wrong
 value.
 
+**Third addition, 2026-12-29: a leveled workload that reaches level 2.** 6 flushes and 9
+`compact` steps with `leveled_l0_max=1` and `leveled_fanout=2` (`LEVELED_WORKLOAD` in
+`tests/crash/workloads.py`).
+
+| | none | wal | total | Violations |
+|---|---|---|---|---|
+| Crashes, one before every storage operation | 101 | 134 | 235 | 0 |
+| Lost replies, one at every storage operation | 101 | 134 | 235 | 0 |
+
+With the 10 workloads above that is 797 crashes and 797 lost replies. A seventh rule was
+added with it: ⑦ a `scan` and a `get` by the engine itself return what the model says. The
+other six read the store without the engine, so a wrong read could not break them. Rule ⑦
+runs on the leveled workload in all four modes, and on the 10 tiered workloads without
+the WAL. The addition takes about 3 seconds of test time.
+
 Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`). It
 has one writer, plus one scripted second writer in the lost-reply mode. It checks the
 order of operations in the protocol, not the durability of real S3.
@@ -205,8 +246,8 @@ order of operations in the protocol, not the durability of real S3.
 SSTable PUT. The scan removes the choice: it crashes before every storage operation
 of each workload, so an ordering mistake cannot hide at a point nobody picked. Zero
 violations says the order of operations in flush, compaction, GC, restore and WAL
-retire keeps the six rules for these workloads and these two fault types. It says
-nothing about workloads outside the 10 scripts and the generated mixes, about more
+retire keeps the rules for these workloads and these two fault types. It says
+nothing about workloads outside the 11 scripts and the generated mixes, about more
 than one branch, about damaged bytes, or about a real store.
 
 The first version of this finding (378 crashes, 7 workloads, 4 rules) reported 0
@@ -253,7 +294,7 @@ Three of the four invariants (I1, I3, I4) have a mutation on the crash path. I2 
 the CAS mutation (M0) cannot be reached by a single-threaded crash scan.
 
 The checks added on 2026-12-29 each have a mutation that puts the old code back
-(`tests/crash/workloads.py`, six tests in `tests/test_crash_property.py`):
+(`tests/crash/workloads.py`, seven tests in `tests/test_crash_property.py`):
 
 | mutation (old behaviour) | scan | result |
 |---|---|---|
@@ -263,6 +304,7 @@ The checks added on 2026-12-29 each have a mutation that puts the old code back
 | **M6** restore leaves live files on the obsolete list | crash, `restore_after_compaction` | 14 of 40 runs: I5 `live SSTable … is on the obsolete list` |
 | **M7** a retry never asks whether the first swap took effect | lost reply, `overwrite_same_key` | 1 of 21 runs (1 of 33 with WAL): I1 `want b'newer, from the other writer' got b'3'` |
 | **M8** flush deletes the log before it clears the MemTable | lost reply with WAL, `overwrite_same_key` | 2 of 33 runs: I1, same message |
+| **M9** files are ordered by `created_seq` only (Finding 19) | crash, leveled workload | 37 of 102 runs: I7 `scan of b't': want b'new' got b'old'`; in 20 of them also I1 and I3 |
 
 M7 fires in 1 run of 21 because the workload has three flushes of the same key: after
 the first two, a later flush by the same engine overwrites the other writer's value,
@@ -385,19 +427,20 @@ or GC re-reading branch heads right before each delete), which is not built.
 ## Engine measurements (2026-12-28)
 
 > Setup: `benchmarks/engine_bench.py` on local MinIO. "Before" is commit `6f46930`,
-> "after" is `0e4963e`. Both read the same objects, written by the "before" version, so
-> the on-disk format did not change. Requests and bytes are counted in botocore's
-> hooks, outside the engine; bytes are object bytes in GET responses. Raw output:
-> [`engine-benchmark.json`](engine-benchmark.json).
+> before range requests. Requests and bytes are counted in botocore's
+> hooks, outside the engine; bytes are object bytes in GET responses.
 >
-> **Measured before the checksums of 2026-12-29 and not re-run.** These numbers are for
-> SSTable format `S3L2` at commit `0e4963e`. The current format adds 4 bytes after every
-> block and 4 to the footer (Finding 15), so every block read is 4 bytes longer and a
-> 1 MB SSTable is 976 bytes larger. The request-count assertions in
-> `tests/test_ranged_reads.py` pass unchanged. The benchmark was not repeated because
-> the 1-minute load was 21 on 12 CPUs. Its read comparison also needs a change first:
-> it reads objects written by its "before" commit (`6f46930` by default, format `S3L2`),
-> which the current reader rejects. That follows from the format check; it was not run.
+> **Counts and latency come from different runs.**
+> - Requests, bytes, write amplification and file counts were measured again on 2026-12-29
+>   at commit `357d7ac`, with the checksum format, on MinIO
+>   ([`engine-counts.json`](engine-counts.json), `engine_bench.py --counts-only`). Each
+>   version read files that it wrote itself, because the current reader rejects the old
+>   format. All request counts are the same as on 2026-12-28. Bytes changed by at most
+>   4.3%, and that case is 6 bytes: about 70 to 77 bytes per cold get come from longer
+>   object names in this run and from checksums.
+> - Latency and everything in Finding 12 are from 2026-12-28, "after" at commit `0e4963e`,
+>   before checksums ([`engine-benchmark.json`](engine-benchmark.json)). A new full run on
+>   2026-12-29 was stopped by the machine, which had run out of memory.
 >
 > **Latency here is noisy.** The machine is shared (12 CPUs, 1-minute load 12.6 at the
 > start and 15.2 at the end). Trust the request and byte counts first; they were
@@ -418,25 +461,25 @@ with the lowest and highest run.
 
 | Data | Get | Requests per get | Bytes per get | p50 before, ms (noisy) | p50 after, ms (noisy) |
 |---|---|---|---|---|---|
-| 8 SSTables | cold hit | 7.05 → 8.05 | 4,851,844 → 172,387 | 37.8 (18.7–115.0) | 34.8 (16.6–40.9) |
-| 8 SSTables | cold miss | 10.00 → 10.20 | 7,684,464 → 265,753 | 58.1 (27.4–165.4) | 45.0 (22.5–62.0) |
-| 8 SSTables | warm hit | 2.00 → 2.02 | 2,784 → 4,349 | 5.5 (2.7–15.5) | 4.9 (2.8–7.7) |
-| 8 SSTables | warm miss | 2.00 → 1.05 | 2,784 → 348 | 5.7 (2.7–7.3) | 2.0 (1.2–3.0) |
-| 1 SSTable | cold hit | 3.00 → 5.00 | 7,682,877 → 187,002 | 28.6 (16.3–34.9) | 19.8 (10.7–27.3) |
-| 1 SSTable | cold miss | 3.00 → 4.00 | 7,682,877 → 182,877 | 28.0 (14.4–39.1) | 17.6 (9.0–22.8) |
-| 1 SSTable | warm hit | 2.00 → 2.00 | 1,805 → 4,244 | 5.7 (2.8–7.0) | 5.6 (2.8–7.3) |
-| 1 SSTable | warm miss | 2.00 → 1.00 | 1,805 → 140 | 5.4 (2.6–7.0) | 2.3 (1.2–3.0) |
+| 8 SSTables | cold hit | 7.05 → 8.05 | 4,851,914 → 172,451 | 37.8 (18.7–115.0) | 34.8 (16.6–40.9) |
+| 8 SSTables | cold miss | 10.00 → 10.20 | 7,684,534 → 265,814 | 58.1 (27.4–165.4) | 45.0 (22.5–62.0) |
+| 8 SSTables | warm hit | 2.00 → 2.02 | 2,854 → 4,359 | 5.5 (2.7–15.5) | 4.9 (2.8–7.7) |
+| 8 SSTables | warm miss | 2.00 → 1.05 | 2,854 → 354 | 5.7 (2.7–7.3) | 2.0 (1.2–3.0) |
+| 1 SSTable | cold hit | 3.00 → 5.00 | 7,682,954 → 187,076 | 28.6 (16.3–34.9) | 19.8 (10.7–27.3) |
+| 1 SSTable | cold miss | 3.00 → 4.00 | 7,682,954 → 182,947 | 28.0 (14.4–39.1) | 17.6 (9.0–22.8) |
+| 1 SSTable | warm hit | 2.00 → 2.00 | 1,882 → 4,254 | 5.7 (2.8–7.0) | 5.6 (2.8–7.3) |
+| 1 SSTable | warm miss | 2.00 → 1.00 | 1,882 → 146 | 5.4 (2.6–7.0) | 2.3 (1.2–3.0) |
 
 Total traffic of the first n gets (all hits, random keys) of one new engine:
 
 | Data | n | Requests | Bytes |
 |---|---|---|---|
-| 8 SSTables | 1 | 4 → 5 | 1,923,204 → 72,445 |
-| 8 SSTables | 100 | 208 → 213 | 7,960,080 → 705,907 |
-| 8 SSTables | 1000 | 2,008 → 2,040 | 10,465,680 → 4,620,682 |
-| 1 SSTable | 1 | 3 → 5 | 7,682,877 → 187,002 |
-| 1 SSTable | 100 | 201 → 203 | 7,861,572 → 607,158 |
-| 1 SSTable | 1000 | 2,001 → 2,003 | 9,486,072 → 4,426,758 |
+| 8 SSTables | 1 | 4 → 5 | 1,923,274 → 72,509 |
+| 8 SSTables | 100 | 208 → 213 | 7,967,080 → 706,977 |
+| 8 SSTables | 1000 | 2,008 → 2,040 | 10,535,680 → 4,630,860 |
+| 1 SSTable | 1 | 3 → 5 | 7,682,954 → 187,076 |
+| 1 SSTable | 100 | 201 → 203 | 7,869,272 → 608,222 |
+| 1 SSTable | 1000 | 2,001 → 2,003 | 9,563,072 → 4,436,822 |
 
 SSTable bytes kept in memory after the warm gets (encoded size): 7.68 MB → 0.18 MB in
 both layouts. Before, this had no limit.
@@ -448,7 +491,7 @@ both layouts. Before, this had no limit.
 - **Not better:** a cold get needs the same number of requests or more, because the
   metadata and the block are now separate requests. When the metadata is larger than
   the 32 KiB first read (the 7.7 MB SSTable has 181 KB of it), one more is needed.
-- **Worse:** a warm hit reads more bytes than before (about 4.3 KB against 1.8–2.8 KB).
+- **Worse:** a warm hit reads more bytes than before (about 4.3 KB against 1.9–2.9 KB).
   Before, the whole SSTable was already in memory and only the manifest was read again.
   Now the manifest is reused but the block is fetched every time, because blocks are
   not cached. Warm-hit latency shows no clear change (an earlier set of 5 runs, with
@@ -495,13 +538,15 @@ SSTable bytes written ÷ SSTable bytes flushed. Gets run after every flush: 10 h
 | Requests per warm hit / miss | 2.22–2.23 / 1.03–1.04 | 2.23–2.24 / 1.02 |
 | Requests per cold hit | 5.93–6.43 | 5.82–5.98 |
 | Requests per cold miss | 7.85–7.90 | 5.33–5.37 |
-| Bytes per cold miss | 173,057–173,587 | 105,328–105,572 |
+| Bytes per cold miss | 173,064–173,594 | 105,331–105,576 |
 
 **Interpretation:** with the metadata cached, the strategy hardly changes the requests
 of a get, because the bloom filter rules out most SSTables without a request. The
 difference shows when a reader starts with an empty cache. This is about the simplified
 strategies in this repo: leveled merges level 0 into a single level-1 file and rewrites
-that whole file each time, so its write amplification grows with the data size. One data
+that whole file each time, so its write amplification grows with the data size. The
+leveled runs measured here and in Finding 17 never put a file below level 1, so they say
+nothing about deeper levels and did not show the bug of Finding 19. One data
 size and one workload were measured. Warm gets are above 2 and 1 requests because the
 reader loads the new manifest and new SSTable metadata after each flush.
 
@@ -542,6 +587,9 @@ retries.
 - The check is per branch, not per key. Two writers on unrelated keys lose nothing
   without it (100 and 100), and with it B is still rejected 100 times in 200 flushes.
   That is the price: one writer at a time per branch, whatever the keys.
+- The same rule brings a deleted key back. Writer A puts a value in memory and pauses,
+  writer B deletes the key and compacts, then A wakes up and flushes: the key has A's old
+  value again, because A's flush is the last commit (run once on the in-memory store).
 - Each rejected flush has already written its SSTable. 100 rejections left 100 orphan
   SSTables, and nothing deletes orphans (Limitations).
 - Only this one schedule was run. With more writers or other timing the numbers differ.
@@ -599,15 +647,18 @@ the same run again with a crash before every storage operation, and once right a
 the last put. After each crash a new engine opens. A write counts as lost if its `put`
 had returned and its value is not there.
 
-| `wal_batch_size` | WAL objects | WAL bytes | Storage requests | Crashes tried | Most acknowledged writes lost |
-|---|---|---|---|---|---|
-| WAL off | 0 | 0 | 1 | 2 | 1,000 |
-| 1 | 1,000 | 258,000 | 1,004 | 1,005 | 0 |
-| 10 | 100 | 249,900 | 104 | 105 | 9 |
-| 100 | 10 | 249,090 | 14 | 15 | 99 |
-| 1,000 | 1 | 249,009 | 5 | 6 | 999 |
+| `wal_batch_size` | WAL objects | WAL PUTs per million writes | WAL bytes | Storage requests | Crashes tried | Most acknowledged writes lost |
+|---|---|---|---|---|---|---|
+| WAL off | 0 | 0 | 0 | 1 | 2 | 1,000 |
+| 1 | 1,000 | 1,000,000 | 258,000 | 1,004 | 1,005 | 0 |
+| 10 | 100 | 100,000 | 249,900 | 104 | 105 | 9 |
+| 100 | 10 | 10,000 | 249,090 | 14 | 15 | 99 |
+| 1,000 | 1 | 1,000 | 249,009 | 5 | 6 | 999 |
 
-The keys and values themselves are 116,000 bytes.
+The keys and values themselves are 116,000 bytes. The PUTs per million writes are scaled
+up from this run of 1,000 writes; a million writes were not run. They leave out the
+requests of a flush and the cleanup after it, which sends one LIST and one DELETE per WAL
+object.
 
 Cross-check on MinIO (2026-12-29), batch size 10, counted in botocore's `before-send`
 hook: 100 PUTs of WAL objects with 249,900 bytes in total, and no other request during
@@ -640,21 +691,17 @@ Tiered compaction:
 
 | Stage | Scan rows | Scan requests | Scan bytes | Live SSTables | Tombstones in them | Bucket bytes | Bucket ÷ live |
 |---|---|---|---|---|---|---|---|
-| Loaded | 5,000 | 10 | 769,342 | 4 | 0 | 4,631,339 | 2.00 |
-| After the deletes | 500 | 16 | 961,738 | 7 | 4,500 | 4,759,888 | 2.65 |
-| After normal compaction (1 ran) | 500 | 8 | 728,141 | 3 | 4,500 | 5,274,748 | 2.93 |
-| After a full compaction | 500 | 5 | 115,418 | 1 | 0 | 7,263,384 | 4.04 |
-| After GC | 500 | 5 | 113,480 | 1 | 0 | 2,017,833 | 1.12 |
+| Loaded | 5,000 | 10 | 769,343 | 4 | 0 | 4,631,342 | 2.00 |
+| After the deletes | 500 | 16 | 961,739 | 7 | 4,500 | 4,759,894 | 2.65 |
+| After normal compaction (1 ran) | 500 | 8 | 728,142 | 3 | 4,500 | 5,274,755 | 2.93 |
+| After a full compaction | 500 | 5 | 115,418 | 1 | 0 | 7,263,391 | 4.04 |
+| After GC | 500 | 5 | 113,480 | 1 | 0 | 2,017,840 | 1.12 |
 
-Leveled compaction:
-
-| Stage | Scan rows | Scan requests | Scan bytes | Live SSTables | Tombstones in them | Bucket bytes | Bucket ÷ live |
-|---|---|---|---|---|---|---|---|
-| Loaded | 5,000 | 9 | 751,967 | 3 | 0 | 5,655,938 | 2.44 |
-| After the deletes | 500 | 15 | 944,363 | 6 | 4,500 | 5,784,013 | 3.22 |
-| After normal compaction (1 ran) | 500 | 5 | 115,297 | 1 | 0 | 7,772,528 | 4.32 |
-| After a full compaction | 500 | 5 | 115,418 | 1 | 0 | 9,761,164 | 5.43 |
-| After GC | 500 | 5 | 113,480 | 1 | 0 | 2,016,569 | 1.12 |
+With leveled the scan costs within 3% of the same bytes when loaded, after the deletes and
+after a full compaction, but the bucket grows to 5.43 times the live data before GC. Its
+first normal compaction happened to include every file, so it already dropped all
+tombstones (115,297 scan bytes). Both strategies are in
+[`experiments.json`](experiments.json).
 
 **Interpretation:**
 
@@ -662,12 +709,9 @@ Leveled compaction:
   bytes with 6 more requests, in both strategies. It still reads every old value and
   now the tombstones too.
 - With tiered, the normal compaction merged 5 of the 7 files and kept all 4,500
-  tombstones, because some files were not part of it. The scan still read 728,141
+  tombstones, because some files were not part of it. The scan still read 728,142
   bytes for 500 rows. Only a compaction of every file dropped them: 115,418 bytes, 6.3
   times less.
-- With leveled, the first normal compaction happened to include every file, so it was
-  already a full one. The "full compaction" after it rewrote the same data again and
-  added 1,988,636 bytes to the bucket for no gain.
 - The engine has no call that asks for a full compaction. The experiment forces one by
   handing the engine a plan with every file. In normal use, whether tombstones ever go
   away depends on whether the strategy picks every file at once.
@@ -677,7 +721,7 @@ Leveled compaction:
   because the load never ran GC.
 - After GC the bucket is 1.12 times the live data. The remaining 12% is SSTable
   framing, index and bloom filter (1,986,200 bytes for 1,798,000 bytes of keys and
-  values) and 18 manifest objects (30,271 to 31,535 bytes). Manifests are never deleted.
+  values) and 18 manifest objects (30,277 to 31,542 bytes). Manifests are never deleted.
 - One data size, one key order and one delete pattern were measured, on the in-memory
   store.
 
@@ -755,20 +799,198 @@ effect.
 - A WAL write with a lost reply is not handled: the `put` raises, and the write comes
   back at replay.
 
+### Finding 19 — leveled compaction returned old values, and the crash scan reported 0 violations
+
+**The bug.** With `compaction_strategy="leveled"`, a `get` or `scan` could return the value
+from before an overwrite, or a key that had been deleted. No error was raised. It needs a
+file on level 2. The default strategy, tiered, does not have it.
+
+**The cause.** When two files hold the same key, the engine took the file with the higher
+`created_seq`. A compaction output got the highest `created_seq` of its inputs. The
+smallest case, with `leveled_l0_max=1`, `leveled_fanout=2` and a compaction after each
+flush:
+
+| Flush | Files afterwards (level: keys, `created_seq`) | `get(t)` |
+|---|---|---|
+| 1. b, t=OLD | 1: b..t, 1 | OLD |
+| 2. v | 1: b..t, 1 · 1: v, 3 | OLD |
+| 3. w | 1: v, 3 · 1: w, 5 · 2: b..t, 1 | OLD |
+| 4. s, t=NEW, v | 1: s..v, 8 · 1: w, 5 · 2: b..t, 1 | NEW |
+| 5. a, c | 1: s..v, 8 · 1: w, 5 · 2: a..t, **10** | **OLD** |
+
+Flush 5 pushes the file a..c to level 2 and merges it with b..t. The output holds the old
+t, but gets number 10 from a..c. That is above the 8 of the file with the new t. A later
+merge of the two files drops the new value for good.
+
+**The fix.** A lower level is newer; inside a level the higher `created_seq` is newer. Reads
+and merges use the same order (`SSTableMeta.recency`). Changing only the reads is not
+enough: 9 of 20 random runs were still wrong, because the merge kept the old value.
+[phase-2-plan §0](phases/phase-2-plan.md#0-recency-model-the-load-bearing-new-concept)
+says why the order holds for both strategies.
+
+**Evidence** (`tests/test_level_order.py`, in-memory store). A random run is 150 flushes of
+20 puts and deletes, compared with a dict after every flush, and reaches level 2 or deeper.
+
+| Test | Before | After |
+|---|---|---|
+| The table above, overwrite and delete | 2 of 2 fail (`b'OLD'` returned) | pass |
+| Random runs, leveled | 20 of 20 wrong | 0 of 20 |
+| Random runs, tiered | 0 of 20 wrong | 0 of 20 |
+| Random runs that change the strategy every 10 flushes | 20 of 20 wrong | 0 of 20 |
+
+With the default leveled settings (4 files on level 0, 10 per level) and keys in time order,
+24 runs of 400 flushes of 20 rows showed no wrong scan on the old code; the deepest level
+they reached was 3. So the bug was not reproduced with default settings. That is not proof that it cannot happen there.
+
+**Three related bugs found while checking every use of `created_seq`:**
+
+- **A restore during a merge.** The new order alone breaks here, for tiered too. A restore can
+  put older files back on level 0 while a merge of newer level 0 files is running. The
+  output then lands on level 1, below them (`assert b'b' == b'd'`). Such a compaction is now
+  dropped, and `maybe_compact` returns None. The cost: a compaction is also dropped when any
+  other compaction commits during its merge, even one of unrelated files.
+- **Restoring a snapshot of another, longer branch.** Its files had higher numbers than the
+  next flushes, so new writes stayed hidden (`assert b'dev 4' == b'written after the
+  restore'`). `restore` now moves `seq` past the snapshot.
+- **Opening a bucket with the other strategy.** 15 of 20 random runs were wrong with the new
+  order alone. A compaction output now gets the number of its own commit, and leveled also
+  takes the overlapping files that tiered leaves on a level.
+
+As a wider check, 200 random runs mixed four engines, both strategies, restores, and flushes
+and compactions during a merge: 0 wrong after the fix; 107 wrong with the order fixed but
+without the last of the three changes. That script is not part of the test suite.
+
+**Why the crash scan reported 0 violations.** The scan was the main evidence for
+correctness in this file, and this bug existed the whole time. Three gaps:
+
+1. **It ran only the tiered strategy**, and no workload put a file below level 1. The 10
+   workloads, run as leveled on the old code, still give 0 violations: they stay on level 1.
+2. **It never asked the engine to read.** The scan walks the files with its own code.
+3. **That code had the same wrong rule.** It was written to mirror the engine's order, so on
+   this point the check was not independent.
+
+The new leveled workload on the old code gives violations in 77 of 237 crash runs and 162
+of 235 lost-reply runs.
+
+**What is not repaired:** a value that an old leveled merge dropped is gone. An engine from
+before this fix and one from after it should not work on the same bucket.
+
+### Finding 20 — a flush every 10 rows writes 100 times more manifest bytes than data
+
+Setup (E5): 10,000 rows with 16-byte keys and 100-byte values (1.16 MB), loaded in random
+order, with a flush every 10, 100, 1,000 or 10,000 rows. Once without compaction, once with
+tiered compaction after every flush until nothing is due. A new engine then scans the
+first 100 keys. 20 stored keys are read with a `get`, each by a new engine; the table has the
+mean. Before GC:
+
+| Compaction | Rows per flush | Live files | Manifest bytes | Bucket bytes | Scan: requests / bytes | Get: requests / bytes |
+|---|---|---|---|---|---|---|
+| no | 10 | 1,000 | 138,752,237 | 140,126,337 | 192 / 526,871 | 375.85 / 789,111 |
+| no | 100 | 100 | 1,424,585 | 2,717,084 | 122 / 1,051,288 | 50.10 / 625,126 |
+| no | 1,000 | 10 | 17,453 | 1,299,861 | 22 / 372,075 | 8.20 / 173,332 |
+| no | 10,000 | 1 | 452 | 1,282,035 | 4 / 49,833 | 4.00 / 37,446 |
+| tiered | 10 | 10 | 109,047,299 | 115,217,868 | 20 / 427,617 | 10.65 / 341,624 |
+| tiered | 100 | 4 | 1,195,969 | 5,823,213 | 10 / 168,644 | 6.15 / 124,275 |
+| tiered | 1,000 | 4 | 17,371 | 2,325,077 | 10 / 154,120 | 5.95 / 101,766 |
+| tiered | 10,000 | 1 | 452 | 1,282,035 | 4 / 49,833 | 4.00 / 37,446 |
+
+After GC, for the rows where GC had something to delete (all with compaction):
+
+| Rows per flush | Data files deleted | Manifest objects | Manifest bytes | Bucket bytes | Scan bytes |
+|---|---|---|---|---|---|
+| 10 | 1,320 | 1,330 → 1,331 | 109,047,299 → 109,050,317 | 115,217,868 → 110,332,594 | 427,617 → 267,895 |
+| 100 | 128 | 132 → 133 | 1,195,969 → 1,197,307 | 5,823,213 → 2,479,103 | 168,644 → 153,154 |
+| 1,000 | 8 | 12 → 13 | 17,371 → 18,706 | 2,325,077 → 1,300,564 | 154,120 → 153,150 |
+
+**Interpretation:**
+
+- **GC never deletes a manifest.** It deletes data files and then writes one more manifest.
+  With a flush every 10 rows, manifests are 98.8% of the bucket after GC. This is a
+  limitation; nothing in the engine removes old manifests.
+- Every commit writes a manifest that lists every live file, about 277 bytes per file. So
+  the manifest bytes grow with the square of the number of flushes: 10 times more flushes
+  gave 97 times more bytes (100 to 1,000 flushes, no compaction).
+- Compaction fixes the reads (scan 192 → 20 requests at 10 rows per flush) but not the
+  manifests. They shrink by 21% only, because the list of files waiting for GC is in the
+  manifest too. GC was run once at the end here; running it more often would keep that list
+  short, which was not measured.
+- Without compaction a `get` costs more than the 100-row scan at 10 rows per flush (376
+  against 192 requests). The files overlap, and a new engine reads the metadata of each file
+  whose key range contains the key. The number depends on the key: 4 to 890 requests.
+- The fix that needs no code is a larger flush. The price of a larger flush without the log
+  is that a crash loses more unflushed rows; with the log, see Finding 16.
+- Not shown: latency, a warm reader, keys that arrive in order (their files would not
+  overlap), other row sizes, or leveled compaction.
+
+### Finding 21 — a key order helps only the question it starts with
+
+Setup (E6): 20,000 events of 100 customers arrive in time order, with a flush every 2,000.
+The same events are stored under three keys: time then customer, customer then time, and a
+random id. A new engine answers two questions: the last 1% of time (200 rows) and one
+customer (204 rows). It scans a key range if the key order allows one; otherwise it scans
+everything and filters.
+
+| Key order | Question | Files opened | Requests | Bytes |
+|---|---|---|---|---|
+| time first | last 1% of time | 1 of 10 | 4 | 58,777 |
+| time first | one customer | 10 of 10 | 22 | 2,632,905 |
+| customer first | last 1% of time | 10 of 10 | 22 | 2,632,905 |
+| customer first | one customer | 10 of 10 | 22 | 401,113 |
+| random id | last 1% of time | 10 of 10 | 22 | 2,693,105 |
+| random id | one customer | 10 of 10 | 22 | 2,693,105 |
+
+With tiered compaction (4 files instead of 10) the order of the results is the same:
+58,147 bytes for the last 1% of time under time first, 174,867 for one customer under
+customer first, and 2.4 to 2.5 MB for the other four.
+
+**Interpretation:**
+
+- The key that starts with the time answers the time question with 45 times fewer bytes than
+  the others. For the customer question it reads everything.
+- The key that starts with the customer answers the customer question with 6.6 times fewer
+  bytes, and with the same 22 requests. Each flush holds all customers, so every file has to
+  be opened. Compaction reduces the files, and with them the bytes (401,113 → 174,867).
+- The time question gains more because the events arrive in time order: the last 1% is in the
+  last file. Late events were not tested.
+- **What the numbers do not show.** No latency. No cost of keeping the data twice, once per
+  order, which is what answering both questions would take. No write cost of an order: the
+  flushes have the same number of rows in all three. No larger data: with 10 files a full
+  scan is 2.6 MB, and the ratio depends on how small the answer is. Only a new engine with
+  nothing cached was measured. The engine has no secondary index and no per-column
+  statistics; a system that has them could skip data here that this engine reads.
+
+### Finding 22 — a manifest from a newer format was read and rewritten
+
+Every manifest and pointer has a `format_version` (2 today). It was written and never
+checked. A manifest with version 99 and an extra field was read as if the field were not
+there, and the next commit wrote version 2 back without it. If a later version stored, for
+example, a list of deleted rows in that field, those rows would come back.
+
+A version above 2 now raises `UnsupportedFormat` in open (with the WAL on), `get`, `scan`,
+`flush`, compaction, GC, restore, branch and `snapshots`. The manifest and the pointer stay
+as they are. GC stops before it deletes anything, also when only another branch has the
+newer version. `tests/test_format_version.py`: 20 of 22 tests failed before the check
+(`DID NOT RAISE`), 22 pass with it.
+
+Two limits. Without the WAL, `Engine.open` reads nothing, so the error comes with the first
+read or flush; a refused flush leaves its SSTable as an orphan. And engines from before this
+change still do not check.
+
 ## Limitations
 
 What was **not** done, in one place:
 
-- **No real-S3 run.** All latencies are from MinIO on the same machine. MinIO and AWS
-  S3 were not compared.
-- **No cost figures.** The planned curve of cost per million writes against flush
-  batch size was not measured.
+- **Nothing here ran on real S3.** Every number in this repo is from MinIO on the same
+  machine or from the in-memory model. MinIO and AWS S3 were not compared.
+- **No cost figures.** Finding 16 has WAL PUTs per million writes, scaled up from 1,000
+  writes, without a price. Requests per million writes against flush size were not measured.
 - **Engine benchmarks are small and local.** One key and value size, up to 7.7 MB of
-  data, on a shared machine (Findings 11–13), and measured before the checksum format.
+  data, on a shared machine (Findings 11–13). Latency was measured before the checksum
+  format; the counts were measured again with it.
   Range scans, the WAL and the storage held until GC are counted in bytes and requests
   on the in-memory model only (Findings 16 and 17), with no latency. Not measured: a
   comparison with the earlier local-disk LSM tree.
-- **Not measured on MinIO or S3:** everything from 2026-12-29 (Findings 14–18, the
+- **Not measured on MinIO or S3:** everything from 2026-12-29 (Findings 14–22, the
   fixes and the extended crash scan) ran on the in-memory model, except one cell of
   Finding 16 and the unchanged integration tests.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
@@ -795,12 +1017,19 @@ What was **not** done, in one place:
   inputs already replaced, drops its result and leaves the merged object as an orphan.
   Until 2026-12-28 it committed anyway and could bring back a deleted key; the check is
   in `Manifest.with_compaction`, tested in `tests/test_concurrent_compaction.py` on
-  the in-memory store with one fixed interleaving.
+  the in-memory store with one fixed interleaving. Since 2026-12-29 a compaction is also
+  dropped when another one of unrelated files commits first (Finding 19).
+- **Leveled compaction was wrong until 2026-12-29** (Finding 19). Values that an old merge
+  dropped are not repaired. It was tested below level 1 on the in-memory store only, with
+  small files; there is no MinIO run and no benchmark that reaches level 2.
+- **Do not mix engine versions on one bucket.** Engines from before 2026-12-29 use the old
+  file order and do not check `format_version` (Findings 19 and 22).
 - **Orphans are not cleaned up.** GC deletes only the files on the obsolete list:
   compaction inputs and files dropped by a restore. Objects left by a crash, a lost
   commit race or a rejected version check stay in the bucket. A flush that gives up
-  also leaves its SSTable, and the next flush writes a new one. Manifest objects are
-  never deleted.
+  also leaves its SSTable, and the next flush writes a new one.
+- **Old manifests are never deleted**, by GC or by anything else. With a flush every 10
+  rows they were 98.8% of the bucket after GC (Finding 20).
 - **GC is manual.** Nothing in `src/` calls `collect_garbage`; the caller has to.
   Until it runs, the bucket held 4.0 to 5.4 times the live data in Finding 17.
 - **A `put` can raise when an automatic flush gives up.** The value is already in the

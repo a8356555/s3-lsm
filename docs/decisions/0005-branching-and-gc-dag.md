@@ -196,6 +196,12 @@ horizon when restore to a fixed age becomes a requirement.
 - **WAL × branch**: all branches share one WAL prefix and `flush` deletes every WAL
   object under it. Per-branch WAL streams are not built, and the WAL with more than
   one branch is not tested.
+- **Restore of another branch's snapshot** (changed 2026-12-29): the snapshot's files can
+  have a higher `created_seq` than this branch's `seq`. Later flushes then ranked below
+  them and stayed hidden. `Manifest.with_restored` now moves `seq` past the snapshot's.
+- **Restore during a compaction** (changed 2026-12-29): the restore can bring back files
+  that the compaction's plan did not know. The compaction is then dropped when it commits
+  (`Manifest.with_compaction`; the reason is in docs/phases/phase-2-plan.md §0).
 - **Restore and the obsolete list** (changed 2026-12-29): restore used to copy the
   target's obsolete list. Files that were live before the restore and not after it
   were then in no list and never deleted. They now join the obsolete list with the
