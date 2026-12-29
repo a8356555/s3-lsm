@@ -71,7 +71,7 @@ on a busy shared machine and is only in FINDINGS:
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 296 tests; 19 of them need MinIO
+./.venv/bin/pytest -q                       # 297 tests; 19 of them need MinIO
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, 15 minutes or more
 ./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, in memory, under a minute

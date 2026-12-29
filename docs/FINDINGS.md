@@ -435,9 +435,8 @@ or GC re-reading branch heads right before each delete), which is not built.
 >   at commit `357d7ac`, with the checksum format, on MinIO
 >   ([`engine-counts.json`](engine-counts.json), `engine_bench.py --counts-only`). Each
 >   version read files that it wrote itself, because the current reader rejects the old
->   format. All request counts are the same as on 2026-12-28. Bytes changed by at most
->   4.3%, and that case is 6 bytes: about 70 to 77 bytes per cold get come from longer
->   object names in this run and from checksums.
+>   format. All request counts are the same as on 2026-12-28. Bytes
+>   changed by at most 77 per get, from checksums and from longer object names in this run.
 > - Latency and everything in Finding 12 are from 2026-12-28, "after" at commit `0e4963e`,
 >   before checksums ([`engine-benchmark.json`](engine-benchmark.json)). A new full run on
 >   2026-12-29 was stopped by the machine, which had run out of memory.

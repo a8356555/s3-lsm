@@ -32,7 +32,7 @@ S3 conditional writes and measure what that costs.
   leveled workload down to level 2 (797 crashes, 797 lost replies over 11 workloads),
   experiments on small files and key order (FINDINGS 20, 21), and the request and byte
   counts of FINDINGS 11 and 13 measured again on MinIO.
-- **Tests:** 296 collected. 277 run without Docker; 19 need MinIO. All 296 passed with
+- **Tests:** 297 collected. 278 run without Docker; 19 need MinIO. All 297 passed with
   MinIO running on 2026-12-29.
   CI runs lint and the full suite.
 

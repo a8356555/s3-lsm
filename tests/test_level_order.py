@@ -119,6 +119,21 @@ def test_reads_equal_a_dict_when_the_strategy_changes(seed):
     assert _run_random(seed, [TIERED, LEVELED]) >= 2
 
 
+def test_leveled_takes_a_whole_chain_of_overlapping_files_that_tiered_left():
+    """Level 1 holds k..z with the old k, b..k with the new k, and a..c. Leveled pushes a..c.
+    It has to take b..k with it, and because of that also k..z."""
+    tiered = Engine.open(TIERED)
+    for batch in ({"k": "OLD", "z": "1"}, {"b": "1", "k": "NEW"}, {"a": "1", "c": "1"}):
+        for part in batch.items():
+            _flush(tiered, dict([part]))
+        assert tiered.maybe_compact() is not None
+    assert [s.level for s in tiered.current_manifest().sstables] == [1, 1, 1]
+    leveled = Engine.open(LEVELED)
+    _compact(leveled)
+    assert _deepest(leveled) == 2
+    assert leveled.get("k") == b"NEW"
+
+
 def test_merge_prefers_the_lower_level_over_the_higher_created_seq():
     def table(level: int, created_seq: int, value: bytes):
         meta = SSTableMeta("s", b"k", b"k", 1, 1, level=level, created_seq=created_seq)
