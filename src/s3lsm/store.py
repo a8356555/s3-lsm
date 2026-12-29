@@ -30,8 +30,9 @@ class ObjectStore:
             aws_secret_access_key=config.secret_key,
             region_name=config.region,
             # We drive commit retries ourselves; do not let botocore silently
-            # retry a conditional write underneath us.
-            config=Config(signature_version="s3v4", retries={"max_attempts": 1}),
+            # retry a conditional write underneath us. ``total_max_attempts`` counts
+            # the first try; ``max_attempts: 1`` meant one retry (two sends).
+            config=Config(signature_version="s3v4", retries={"total_max_attempts": 1}),
         )
 
     # -- bucket -------------------------------------------------------------
