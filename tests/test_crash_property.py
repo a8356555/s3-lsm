@@ -17,6 +17,8 @@ from hypothesis import given, settings
 from tests.crash.workloads import (
     NAMED_WORKLOADS,
     scan_all_crash_points,
+    scan_lost_replies,
+    scan_with_mutation,
     workload_strategy,
 )
 
@@ -107,3 +109,95 @@ def test_blind_put_not_caught_single_threaded() -> None:
     assert report.violations == [], (
         "blind-put unexpectedly caught single-threaded — revisit the M0 finding"
     )
+
+
+# --------------------------------------------------------------------------- #
+# Second fault mode: the op takes effect, the reply is lost, another writer
+# commits, the caller retries. Plus teeth for the checks added on 2026-12-29.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("durability", ["none", "batched_wal"])
+@pytest.mark.parametrize("name", sorted(NAMED_WORKLOADS))
+def test_named_workload_survives_a_lost_reply_at_every_op(name: str, durability: str) -> None:
+    """Every named shape: lose the reply of each of its N ops, let another writer
+    commit newer values, retry, finish. The final store must equal the model, which
+    includes the other writer's values wherever they are the newest commit."""
+    report = scan_lost_replies(NAMED_WORKLOADS[name], durability=durability)
+    assert report.crash_points_checked == report.total_ops > 0
+    assert report.violations == [], report.violations
+
+
+@settings(max_examples=25, deadline=None)
+@given(workload_strategy())
+def test_hypothesis_workloads_survive_a_lost_reply_at_every_op(workload) -> None:
+    for durability in ("none", "batched_wal"):
+        report = scan_lost_replies(workload, durability=durability)
+        assert report.violations == [], (durability, report.violations)
+
+
+def _kinds(report) -> set[str]:
+    return {v.invariant for v in report.violations}
+
+
+def test_mutation_restore_leak_is_caught() -> None:
+    """TEETH (I5): the old restore copied the target's obsolete list, so the SSTable
+    flushed after the snapshot ended up in no list."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["restore_after_flush"], "restore_copies_target_lists"
+    )
+    assert "I5" in _kinds(report), report.violations
+    assert any("in no list" in v.detail for v in report.violations)
+
+
+def test_mutation_restore_lowering_wal_seq_is_caught() -> None:
+    """TEETH (I6): the old restore copied the target's flushed_wal_seq."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["restore_after_flush"], "restore_copies_target_lists", "batched_wal"
+    )
+    assert "I6" in _kinds(report), report.violations
+
+
+def test_mutation_live_file_left_on_the_obsolete_list_is_caught() -> None:
+    """TEETH (I5): a restore that leaves live files on the obsolete list is reported.
+    The GC step does not delete them, because GC skips every file a branch head lists
+    as live; the rule guards against a GC that loses that second check."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["restore_after_compaction"], "restore_keeps_live_files_obsolete"
+    )
+    assert any("is on the obsolete list" in v.detail for v in report.violations), report.violations
+
+
+@pytest.mark.parametrize("durability", ["none", "batched_wal"])
+def test_mutation_retry_that_commits_again_is_caught(durability: str) -> None:
+    """TEETH (lost reply): a retry that does not ask whether the first swap took
+    effect commits the batch again, over the other writer's newer value."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["overwrite_same_key"], "retry_commits_again", durability, scan_lost_replies
+    )
+    lost = [v for v in report.violations if v.invariant == "I1" and "newer" in v.detail]
+    assert lost, report.violations
+
+
+def test_mutation_log_deleted_before_the_memtable_is_cleared_is_caught() -> None:
+    """TEETH (lost reply, WAL): with the old order, a lost reply while deleting the
+    log leaves the batch in the MemTable and the retry commits it a second time."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["overwrite_same_key"],
+        "drop_batch_log_first",
+        "batched_wal",
+        scan_lost_replies,
+    )
+    assert "I1" in _kinds(report), report.violations
+
+
+def test_wal_overlay_catches_a_replayed_stale_log_object() -> None:
+    """TEETH (I2/I3 through the log): in lost-reply mode with the WAL on, a restore
+    that lowers flushed_wal_seq makes a reopen replay a WAL object that was already
+    flushed. The hand-written replay in the checker must show the undone value."""
+    report = scan_with_mutation(
+        NAMED_WORKLOADS["restore_last"],
+        "restore_copies_target_lists",
+        "batched_wal",
+        scan_lost_replies,
+    )
+    stale = [v for v in report.violations if v.invariant == "I1" and "b'new'" in v.detail]
+    assert stale, report.violations

@@ -24,7 +24,7 @@ from .faulty_store import InMemoryStore
 
 @dataclass(frozen=True)
 class Violation:
-    invariant: str  # "I1" | "I2" | "I3" | "I4"
+    invariant: str  # "I1" | "I2" | "I3" | "I4" | "I5" | "I6"
     crash_at: int
     detail: str
 
@@ -37,6 +37,65 @@ class RecoveredState:
     tombstoned: set[bytes] = field(default_factory=set)
     # I4 structural problems found while walking (dangling / corrupt refs)
     structural: list[str] = field(default_factory=list)
+    # the current manifest, parsed by hand (None if nothing is committed)
+    manifest_doc: dict | None = None
+
+
+def _wal_seq(key: str) -> int:
+    return int(key.rsplit("/", 1)[-1].split("-", 1)[0])
+
+
+def overlay_wal(backing: InMemoryStore, config: EngineConfig, state: RecoveredState) -> None:
+    """Apply what a reopen would replay from the log, parsed by hand: every WAL
+    object above the current manifest's ``flushed_wal_seq``, in sequence order."""
+    floor = (state.manifest_doc or {}).get("flushed_wal_seq", -1)
+    for key in sorted(backing.list_keys(config.key("wal")), key=lambda k: (_wal_seq(k), k)):
+        if _wal_seq(key) <= floor:
+            continue
+        for op, key_hex, val_hex in json.loads(backing.get(key))["ops"]:
+            k = bytes.fromhex(key_hex)
+            if op == "put":
+                state.live[k] = bytes.fromhex(val_hex)
+                state.tombstoned.discard(k)
+            else:
+                state.live.pop(k, None)
+                state.tombstoned.add(k)
+
+
+def check_lists_and_history(backing: InMemoryStore, doc: dict) -> list[tuple[str, str]]:
+    """Two rules about the manifest's lists, checked over the whole history of the
+    branch (walked through ``parent_manifest_key``, parsed by hand).
+
+    I5 — no leak and no trap: an SSTable that some earlier manifest listed as live,
+    that is not live now and still exists, must be on the obsolete list (else GC
+    never deletes it). And no live SSTable may be on the obsolete list (else GC
+    deletes it).
+    I6 — ``flushed_wal_seq`` never decreases from a manifest to its child (else a
+    reopen replays a WAL object that was already flushed).
+    """
+    found: list[tuple[str, str]] = []
+    live = {s["key"] for s in doc["sstables"]}
+    obsolete = {o["key"] for o in doc.get("obsolete", [])}
+    for key in sorted(live & obsolete):
+        found.append(("I5", f"live SSTable {key!r} is on the obsolete list"))
+    ever_live: set[str] = set()
+    child = doc
+    while child.get("parent_manifest_key") is not None:
+        parent = json.loads(backing.get(child["parent_manifest_key"]))
+        ever_live.update(s["key"] for s in parent["sstables"])
+        if child.get("flushed_wal_seq", -1) < parent.get("flushed_wal_seq", -1):
+            found.append(
+                (
+                    "I6",
+                    f"flushed_wal_seq went back from {parent['flushed_wal_seq']} "
+                    f"(seq {parent['seq']}) to {child['flushed_wal_seq']} (seq {child['seq']})",
+                )
+            )
+        child = parent
+    for key in sorted(ever_live - live - obsolete):
+        if backing.try_get_with_etag(key) is not None:
+            found.append(("I5", f"SSTable {key!r} was live, is in no list now, and still exists"))
+    return found
 
 
 def walk_recovered_state(backing: InMemoryStore, config: EngineConfig) -> RecoveredState:
@@ -67,6 +126,7 @@ def walk_recovered_state(backing: InMemoryStore, config: EngineConfig) -> Recove
     except (ValueError, KeyError) as e:
         state.structural.append(f"manifest {manifest_key!r} unparseable: {e!r}")
         return state
+    state.manifest_doc = doc
 
     # Newest-wins by (created_seq, key): merge oldest -> newest so later writes win,
     # exactly mirroring Engine.live_by_recency (descending, first-source-wins).
@@ -100,8 +160,13 @@ def check_invariants(
     crash_at: int,
     *,
     exact: bool,
+    with_wal: bool = False,
 ) -> list[Violation]:
-    """Assert the four recovery invariants for a single crash point.
+    """Assert the recovery invariants for a single crash point.
+
+    I5 and I6 (lists and history) are described at ``check_lists_and_history``.
+    ``with_wal=True`` first applies the log the way a reopen would (``overlay_wal``), so
+    ``snapshot`` must then include the acknowledged writes that are only in the log.
 
     ``snapshot`` = durable live state the oracle guarantees; ``deleted`` = keys
     whose newest committed op is a delete (committed tombstones). ``exact=True``
@@ -114,6 +179,11 @@ def check_invariants(
     """
     state = walk_recovered_state(backing, config)
     violations: list[Violation] = []
+    if state.manifest_doc is not None:
+        for invariant, detail in check_lists_and_history(backing, state.manifest_doc):
+            violations.append(Violation(invariant, crash_at, detail))
+    if with_wal:
+        overlay_wal(backing, config, state)
 
     # I4 — manifest self-consistency (structural; found during the walk).
     for detail in state.structural:

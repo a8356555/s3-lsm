@@ -2,6 +2,14 @@
 
 A workload is an ordered list of steps:
     ("put", key, value) | ("del", key) | ("flush",) | ("compact",) | ("gc",)
+    | ("snap",) | ("restore",)
+
+``snap`` remembers the current manifest; ``restore`` rewinds the branch to it (a no-op
+if nothing was remembered).
+
+``scan_lost_replies`` is a second fault mode. The op takes effect, the caller gets an
+error, another writer commits newer values, and the caller retries the step. The
+workload then runs to its end and the same invariants are checked.
 
 ``scan_all_crash_points`` measures ``total_ops`` from a no-crash instrumented run,
 records a durable snapshot at every committed ``flush`` boundary, then re-runs the
@@ -15,7 +23,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from hypothesis import strategies as st
 
@@ -27,10 +35,10 @@ from s3lsm.errors import CommitConflict
 from s3lsm.record import TOMBSTONE
 from s3lsm.sstable import encode_sstable
 
-from .faulty_store import FaultyStore, InMemoryStore, SimulatedCrash
+from .faulty_store import FaultyStore, InMemoryStore, ReplyLost, SimulatedCrash
 from .invariants import Violation, check_invariants
 
-Step = tuple  # ("put", k, v) | ("del", k) | ("flush",) | ("compact",) | ("gc",)
+Step = tuple  # ("put", k, v) | ("del", k) | ("flush",) | ("compact",) | ("gc",) | ("snap",) ...
 
 _HUGE = 1 << 30  # memtable flush threshold -> auto-flush never fires
 
@@ -83,9 +91,16 @@ class LogicalModel:
         self.committed: dict[bytes, bytes] = {}
         self.deleted: set[bytes] = set()
         self.pending: dict[bytes, object] = {}  # value bytes | TOMBSTONE
+        self.saved: tuple[dict[bytes, bytes], set[bytes]] | None = None  # by "snap"
 
-    def apply(self, step: Step) -> None:
+    def apply(self, step: Step, ctx: dict | None = None) -> None:
         kind = step[0]
+        if kind == "snap":  # the engine has a snapshot only once something is committed
+            self.saved = self.snapshot() if (ctx or {}).get("snap") else None
+        elif kind == "restore" and self.saved is not None:
+            was_visible = set(self.committed) | self.deleted
+            self.committed, self.deleted = dict(self.saved[0]), set(self.saved[1])
+            self.deleted |= was_visible - set(self.committed)  # undone keys count as deleted
         if kind == "put":
             self.pending[step[1].encode()] = step[2]
         elif kind == "del":
@@ -101,12 +116,39 @@ class LogicalModel:
             self.pending.clear()
         # compact / gc: no change to the durable live set
 
+    def other_writer_committed(self, values: dict[bytes, bytes]) -> None:
+        """Another engine committed these values; they are newer than ``committed``."""
+        self.committed.update(values)
+        self.deleted -= set(values)
+
+    def after_reopen(self) -> tuple[dict[bytes, bytes], set[bytes]]:
+        """Committed state with the pending writes on top: what a reopen shows when
+        every acknowledged write is in the log (WAL on, batch size 1)."""
+        live, deleted = self.snapshot()
+        for k, v in self.pending.items():
+            if v is TOMBSTONE:
+                live.pop(k, None)
+                deleted.add(k)
+            else:
+                live[k] = v  # type: ignore[assignment]
+                deleted.discard(k)
+        return live, deleted
+
     def snapshot(self) -> tuple[dict[bytes, bytes], set[bytes]]:
         return dict(self.committed), set(self.deleted)
 
 
-def _apply_step(engine: Engine, step: Step) -> None:
+def _apply_step(engine: Engine, step: Step, ctx: dict | None = None) -> None:
     kind = step[0]
+    ctx = ctx if ctx is not None else {}
+    if kind == "snap":
+        current = engine._manifests.load_current()
+        ctx["snap"] = current[2] if current is not None else None
+        return
+    if kind == "restore":
+        if ctx.get("snap"):
+            engine.restore(ctx["snap"])
+        return
     if kind == "put":
         engine.put(step[1], step[2])
     elif kind == "del":
@@ -145,11 +187,12 @@ def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[_
     _QUEUE[:] = [recorder]
     engine = Engine.open(config)
     logical = LogicalModel()
+    ctx: dict = {}
     boundaries: list[_Boundary] = [(0, {}, set())]  # nothing durable before the first commit
     prev_swaps = 0
     for step in workload:
-        _apply_step(engine, step)
-        logical.apply(step)
+        _apply_step(engine, step, ctx)
+        logical.apply(step, ctx)
         swaps = _swap_indices(recorder.op_log, config.current_key)
         if len(swaps) > prev_swaps:  # this step committed (flush / compact / gc)
             commit_op_index = swaps[-1]  # 0-based op index of the CURRENT-swap
@@ -166,11 +209,12 @@ def _run_one(workload: list[Step], config: EngineConfig, crash_at: int) -> InMem
     victim = FaultyStore(backing, crash_at=crash_at)
     recover = FaultyStore(backing, crash_at=None)
     _QUEUE[:] = [victim, recover]
+    ctx: dict = {}
     with contextlib.suppress(SimulatedCrash):
         engine = Engine.open(config)  # crash may fire during open (e.g. crash_at=0)
         for step in workload:
             with contextlib.suppress(SimulatedCrash):
-                _apply_step(engine, step)
+                _apply_step(engine, step, ctx)
                 continue
             break  # crashed mid-step; stop driving the dead engine
     Engine.open(config)  # recovery reopen (never crashes)
@@ -213,6 +257,82 @@ def scan_all_crash_points(workload: list[Step], durability: str = "none") -> Sca
                 check_invariants(backing, config, snapshot, deleted, k, exact=exact)
             )
     return ScanReport(total_ops, total_ops + 1, violations)
+
+
+# --------------------------------------------------------------------------- #
+# Second fault mode: the op takes effect, the reply is lost, the caller retries.
+# --------------------------------------------------------------------------- #
+OTHER_VALUE = b"newer, from the other writer"
+
+
+def _run_lost_reply(
+    workload: list[Step], config: EngineConfig, lose_at: int
+) -> tuple[InMemoryStore, LogicalModel]:
+    """Run the whole workload on one engine. The reply of op ``lose_at`` is lost. Before
+    the engine retries that step, a second engine commits ``OTHER_VALUE`` for every key
+    the first one has pending, plus one key of its own. Returns the store and the
+    model of what must be visible at the end.
+
+    The model needs one fact about the faulted step: did the pointer swap of a
+    ``flush`` complete before the reply was lost? It is read from the store's op-log,
+    not from the engine. If yes, the batch was committed BEFORE the other writer, so
+    the other writer's values are newer and the retry must not commit the batch again.
+    If no, the retry commits it AFTER the other writer and wins (last commit wins)."""
+    backing = InMemoryStore()
+    store = FaultyStore(backing, lose_reply_at=lose_at)
+    model = LogicalModel()
+    ctx: dict = {}
+
+    def other_writer(keys: set[bytes]) -> None:
+        _QUEUE[:] = [FaultyStore(backing)]
+        other = Engine.open(replace(config, durability="none"))
+        values = {k: OTHER_VALUE for k in sorted(keys | {b"other"})}
+        for k, v in values.items():
+            other.put(k, v)
+        other.flush()
+        model.other_writer_committed(values)
+
+    _QUEUE[:] = [store]
+    try:
+        engine = Engine.open(config)
+    except ReplyLost:
+        other_writer(set())
+        _QUEUE[:] = [store]
+        engine = Engine.open(config)
+    for step in workload:
+        swaps = len(_swap_indices(store.op_log, config.current_key))
+        try:
+            _apply_step(engine, step, ctx)
+        except ReplyLost:
+            pending = set(model.pending)
+            landed = len(_swap_indices(store.op_log, config.current_key)) > swaps
+            if step[0] == "flush" and landed:
+                model.apply(step, ctx)
+            other_writer(pending)
+            _apply_step(engine, step, ctx)  # the retry
+            if step[0] == "flush" and landed:
+                continue
+        model.apply(step, ctx)
+    return backing, model
+
+
+def scan_lost_replies(workload: list[Step], durability: str = "none") -> ScanReport:
+    """Lose the reply of every storage op in turn (one per run), let another writer
+    commit, retry, finish the workload, then check the invariants on the final store.
+    The comparison is exact in both modes: without the WAL against the committed
+    state, with it against the committed state plus the logged writes."""
+    config = _make_config(durability)
+    with_wal = durability != "none"
+    with _patched():
+        total_ops, _ = _instrument(workload, config)
+        violations: list[Violation] = []
+        for k in range(total_ops):
+            backing, model = _run_lost_reply(workload, config, k)
+            live, deleted = model.after_reopen() if with_wal else model.snapshot()
+            violations.extend(
+                check_invariants(backing, config, live, deleted, k, exact=True, with_wal=with_wal)
+            )
+    return ScanReport(total_ops, total_ops, violations)
 
 
 # --------------------------------------------------------------------------- #
@@ -266,6 +386,52 @@ _COMMIT_MUTATIONS = {
 }
 
 
+# The bugs fixed on 2026-12-29, put back one at a time (FINDINGS, Finding 18).
+def _restore_copies_target_lists(self, target):  # noqa: ANN001
+    """M4 + M5: restore copies the target's obsolete list and flushed_wal_seq."""
+    return replace(
+        self,
+        seq=self.seq + 1,
+        sstables=target.sstables,
+        obsolete=target.obsolete,
+        flushed_wal_seq=target.flushed_wal_seq,
+    )
+
+
+def _restore_keeps_live_files_obsolete(self, target):  # noqa: ANN001
+    """M6: files that are live again after a restore stay on the obsolete list."""
+    now = manifest_mod._now_iso()
+    live = {s.key for s in target.sstables}
+    dropped = [manifest_mod.ObsoleteEntry(s.key, now) for s in self.sstables if s.key not in live]
+    return replace(
+        self, seq=self.seq + 1, sstables=target.sstables, obsolete=(*self.obsolete, *dropped)
+    )
+
+
+def _drop_batch_log_first(self):  # noqa: ANN001
+    """M8: delete the WAL before the MemTable is cleared (the order before the fix)."""
+    self._unconfirmed = None
+    if self._wal is not None:
+        engine_mod.wal.retire_all(self._store, self._config)
+        self._wal.drop_pending()
+    self._memtable = engine_mod.MemTable()
+
+
+_ATTR_MUTATIONS = {
+    "restore_copies_target_lists": (manifest_mod.Manifest, "with_restored"),
+    "restore_keeps_live_files_obsolete": (manifest_mod.Manifest, "with_restored"),
+    # M7: never ask whether an unconfirmed swap took effect; just commit again.
+    "retry_commits_again": (manifest_mod.ManifestStore, "_find_landed"),
+    "drop_batch_log_first": (Engine, "_drop_batch"),
+}
+_ATTR_REPLACEMENTS = {
+    "restore_copies_target_lists": _restore_copies_target_lists,
+    "restore_keeps_live_files_obsolete": _restore_keeps_live_files_obsolete,
+    "retry_commits_again": lambda self, unconfirmed, current: None,
+    "drop_batch_log_first": _drop_batch_log_first,
+}
+
+
 @contextlib.contextmanager
 def _mutation_patch(mutation: str):
     """Monkeypatch the SUT for the duration of a scan; test-side only, src/ untouched."""
@@ -276,6 +442,14 @@ def _mutation_patch(mutation: str):
             yield
         finally:
             manifest_mod.ManifestStore.commit = orig
+    elif mutation in _ATTR_MUTATIONS:
+        owner, name = _ATTR_MUTATIONS[mutation]
+        orig = getattr(owner, name)
+        setattr(owner, name, _ATTR_REPLACEMENTS[mutation])
+        try:
+            yield
+        finally:
+            setattr(owner, name, orig)
     elif mutation == "force_drop_tombstones":
         # M3 BUG: drop tombstones on EVERY compaction (only a full compaction may
         # legitimately drop them). On a partial compaction this deletes a tombstone
@@ -295,9 +469,11 @@ def _mutation_patch(mutation: str):
         raise KeyError(mutation)
 
 
-def scan_with_mutation(workload: list[Step], mutation: str) -> ScanReport:
+def scan_with_mutation(
+    workload: list[Step], mutation: str, durability: str = "none", scan=scan_all_crash_points
+) -> ScanReport:
     with _mutation_patch(mutation):
-        return scan_all_crash_points(workload, durability="none")
+        return scan(workload, durability=durability)
 
 
 def make_uncommitted_visible_case() -> tuple[InMemoryStore, EngineConfig, dict, set]:
@@ -389,6 +565,36 @@ NAMED_WORKLOADS: dict[str, list[Step]] = {
         ("compact",),                          # PARTIAL: inputs {D,E}, C(L1) not input
         ("put", "w", _b("9")), ("flush",),    # trailing ops so a resurrection persists
     ],                                         #   across many post-compaction crash points
+    # 8. Restore over a later flush: the flushed SSTable stops being live and must
+    #    reach the obsolete list; with the WAL on, flushed_wal_seq must not go back.
+    "restore_after_flush": [
+        ("put", "k", _b("old")), ("flush",),
+        ("snap",),
+        ("put", "k", _b("new")), ("put", "j", _b("1")), ("flush",),
+        ("restore",),
+        ("put", "m", _b("1")), ("flush",),
+    ],
+    # 9. Restore to a point before a compaction: the compacted inputs are live again
+    #    and must leave the obsolete list. (GC would still spare them: it never
+    #    deletes a file that a branch head lists as live.)
+    "restore_after_compaction": [
+        ("put", "a", _b("1")), ("flush",),
+        ("put", "b", _b("2")), ("flush",),
+        ("snap",),
+        ("compact",),
+        ("del", "a"), ("flush",),
+        ("restore",),
+        ("gc",),
+        ("put", "c", _b("3")), ("flush",),
+    ],
+    # 10. Restore as the last step. No later flush cleans the log, so a WAL object
+    #     that a failed cleanup left behind is still there when the engine reopens.
+    "restore_last": [
+        ("put", "k", _b("old")), ("flush",),
+        ("snap",),
+        ("put", "k", _b("new")), ("flush",),
+        ("restore",),
+    ],
 }
 
 
@@ -406,6 +612,8 @@ def workload_strategy() -> st.SearchStrategy[list[Step]]:
     flush = st.just(("flush",))
     compact = st.just(("compact",))
     step = st.one_of(
-        put, put, delete, flush, flush, compact  # weight puts/flushes so scans are meaty
+        # weight puts/flushes so scans are meaty
+        put, put, put, delete, flush, flush, flush, compact,
+        st.just(("snap",)), st.just(("restore",)),
     )
     return st.lists(step, min_size=1, max_size=16)

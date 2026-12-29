@@ -27,6 +27,12 @@ class SimulatedCrash(Exception):
         self.method = method
 
 
+class ReplyLost(Exception):
+    """Raised by FaultyStore AFTER executing the op at ``lose_reply_at``: the op took
+    effect in the store, but the caller sees an error (a timeout, a dropped
+    connection). The engine object lives on and the caller retries."""
+
+
 def _etag(body: bytes) -> str:
     # Content-addressed, stable across runs — mirrors S3's ETag being the MD5 of
     # the object body for simple PUTs.
@@ -100,14 +106,23 @@ class InMemoryStore:
 class FaultyStore:
     """Wraps a store, counts every IO op, crashes deterministically at ``crash_at``.
 
+    ``lose_reply_at`` is the second fault mode: the op at that index is executed and
+    logged, then ``ReplyLost`` is raised instead of returning its result.
+
     ``crash_at=None`` never crashes (used for the instrumented no-crash run that
     measures ``total_ops`` and for the recovery reopen). ``op_log`` records the
     ordered (method, key) of every op that COMPLETED — the oracle correlates it.
     """
 
-    def __init__(self, backing: InMemoryStore, crash_at: int | None = None) -> None:
+    def __init__(
+        self,
+        backing: InMemoryStore,
+        crash_at: int | None = None,
+        lose_reply_at: int | None = None,
+    ) -> None:
         self._backing = backing
         self._crash_at = crash_at
+        self._lose_reply_at = lose_reply_at  # second fault mode, fires once
         self.op_count = 0
         self.op_log: list[tuple[str, str]] = []
 
@@ -118,6 +133,8 @@ class FaultyStore:
     def _record(self, method: str, key: str) -> None:
         self.op_count += 1
         self.op_log.append((method, key))
+        if self._lose_reply_at == self.op_count - 1:
+            raise ReplyLost(f"reply lost after op #{self.op_count - 1} ({method} {key})")
 
     # Each wrapper: crash-check (before) -> delegate -> count (after success).
     def ensure_bucket(self) -> None:
