@@ -219,7 +219,7 @@ def scan_all_crash_points(workload: list[Step], durability: str = "none") -> Sca
 # Mutations (anti-fraud teeth). Replace ManifestStore.commit with a buggy variant
 # for the duration of a scan; the checker must (M1) or must-not (M0) catch it.
 # --------------------------------------------------------------------------- #
-def _commit_current_before_manifest(self, apply_fn):  # noqa: ANN001
+def _commit_current_before_manifest(self, apply_fn, unconfirmed=None):  # noqa: ANN001, ARG001
     """M1 BUG: swap CURRENT to point at the manifest BEFORE writing the manifest
     object. A crash in that window leaves CURRENT dangling -> invariant I4."""
     while True:
@@ -242,7 +242,7 @@ def _commit_current_before_manifest(self, apply_fn):  # noqa: ANN001
         return new
 
 
-def _commit_blind_put_current(self, apply_fn):  # noqa: ANN001
+def _commit_blind_put_current(self, apply_fn, unconfirmed=None):  # noqa: ANN001, ARG001
     """M0 BUG (spec's named mutation): replace the CURRENT CAS with a blind put.
     Single-threaded this is indistinguishable from the CAS -> the crash scan does
     NOT catch it (CAS defends concurrency, not crash-atomicity)."""

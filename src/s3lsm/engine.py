@@ -80,6 +80,10 @@ class Engine:
         self.last_compaction_stats: CompactionStats | None = None
         # Crash-injection seam: called after the SSTable PUT, before manifest commit.
         self.on_after_sstable_put: Callable[[], None] = lambda: None
+        # A flush whose pointer swap failed without an answer (timeout, ...):
+        # (SSTable, WAL high-water, expected_seq, {manifest key: seq} of the swaps
+        # tried). The next put, delete or flush settles it before anything else.
+        self._unconfirmed: tuple[SSTableMeta, int | None, int | None, dict[str, int]] | None = None
 
     @classmethod
     def open(cls, config: EngineConfig) -> Engine:
@@ -103,6 +107,8 @@ class Engine:
     # -- write path ---------------------------------------------------------
     def put(self, key: str | bytes, value: str | bytes) -> None:
         k, v = _as_bytes(key), _as_bytes(value)
+        if self._unconfirmed is not None:
+            self.flush()
         if self._wal is not None:
             self._wal.append("put", k, v)
         self._memtable.put(k, v)
@@ -110,6 +116,8 @@ class Engine:
 
     def delete(self, key: str | bytes) -> None:
         k = _as_bytes(key)
+        if self._unconfirmed is not None:
+            self.flush()
         if self._wal is not None:
             self._wal.append("del", k, None)
         self._memtable.delete(k)
@@ -121,7 +129,14 @@ class Engine:
 
     def flush(self) -> SSTableMeta | None:
         """Flush the MemTable (values AND tombstones) to a new SSTable and commit.
-        No-op (None) if the MemTable is empty."""
+        No-op (None) if the MemTable is empty.
+
+        If the pointer swap fails without an answer, the error is raised and the
+        batch is kept. The next call first checks whether that swap took effect and
+        commits again only if it did not."""
+        if self._unconfirmed is not None:
+            meta, wal_hw, expected_seq, tried = self._unconfirmed
+            return self._commit_flush(meta, wal_hw, expected_seq, tried)
         items = self._memtable.sorted_items()
         if not items:
             return None
@@ -146,18 +161,32 @@ class Engine:
         # Record the WAL high-water made durable by this flush so a later replay
         # rejects any surviving WAL object at or below it (resurrection guard).
         wal_hw = self._wal.last_written_seq if self._wal is not None else None
-        self._manifests.commit(
-            lambda base: base.with_added_sstable(meta, flushed_wal_seq=wal_hw)
-        )
+        return self._commit_flush(meta, wal_hw, None, {})
 
-        # Data is now durable in a committed SSTable → retire the WAL. Safe to
-        # delete immediately: nothing reads the WAL except open() (ADR-0004).
-        if self._wal is not None:
-            wal.retire_all(self._store, self._config)
-            self._wal.drop_pending()
+    def _commit_flush(
+        self, meta: SSTableMeta, wal_hw: int | None, expected_seq: int | None, tried: dict[str, int]
+    ) -> SSTableMeta:
+        def add(base: Manifest) -> Manifest:
+            return base.with_added_sstable(meta, flushed_wal_seq=wal_hw)
 
-        self._memtable = MemTable()
+        try:
+            self._manifests.commit(add, tried)
+        except Exception:
+            self._unconfirmed = (meta, wal_hw, expected_seq, tried) if tried else None
+            raise
+        self._drop_batch()
         return meta
+
+    def _drop_batch(self) -> None:
+        """The batch is committed (or rejected): forget it, then retire the WAL.
+        The MemTable goes first, so that a failed WAL cleanup cannot make the next
+        flush commit the same batch again. Deleting the WAL at once is safe: nothing
+        reads it except open(), which skips objects at or below flushed_wal_seq."""
+        self._unconfirmed = None
+        self._memtable = MemTable()
+        if self._wal is not None:
+            self._wal.drop_pending()
+            wal.retire_all(self._store, self._config)
 
     # -- read path ----------------------------------------------------------
     def get(self, key: str | bytes) -> bytes | None:

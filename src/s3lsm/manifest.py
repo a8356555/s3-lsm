@@ -264,12 +264,22 @@ class ManifestStore:
         self._cached = (manifest_key, manifest)
         return manifest, etag, manifest_key
 
-    def commit(self, apply_fn: Callable[[Manifest], Manifest]) -> Manifest:
+    def commit(
+        self,
+        apply_fn: Callable[[Manifest], Manifest],
+        unconfirmed: dict[str, int] | None = None,
+    ) -> Manifest:
         """Optimistic CAS commit. ``apply_fn`` is pure and re-applied on every
         retry so a losing writer rebases onto the winner's manifest.
 
         Waits a random, growing time after each lost swap and raises
         ``CommitRetriesExhausted`` after ``commit_max_attempts`` of them.
+
+        ``unconfirmed`` (manifest key -> seq) names earlier swaps of this same
+        change that failed with an error other than a lost race, so nobody knows
+        whether they took effect. If one of them is the current manifest or an
+        ancestor of it, it did: that manifest is returned and nothing is committed
+        again. A swap that fails that way in this call is added to the dict.
         """
         max_attempts = self._config.commit_max_attempts
         for attempt in range(1, max_attempts + 1):
@@ -277,6 +287,8 @@ class ManifestStore:
                 self._back_off(failed_attempts=attempt - 1)
             self.commit_attempts += 1
             current = self.load_current()
+            if unconfirmed and (landed := self._find_landed(unconfirmed, current)):
+                return landed
             base = current[0] if current is not None else Manifest.empty()
             # A2: link the new manifest to the one it rebased onto (history spine).
             new = replace(apply_fn(base), parent_manifest_key=current[2] if current else None)
@@ -309,7 +321,29 @@ class ManifestStore:
                 # Someone advanced CURRENT first. Our manifest object is now an
                 # orphan (cleanup deferred, ADR-0003). Rebase and retry.
                 continue
+            except Exception:
+                # Timeout, lost connection, ...: the swap may have taken effect.
+                if unconfirmed is not None:
+                    unconfirmed[manifest_key] = new.seq
+                raise
         raise CommitRetriesExhausted(self._config.current_key, max_attempts)
+
+    def _find_landed(
+        self, unconfirmed: dict[str, int], current: tuple[Manifest, str, str] | None
+    ) -> Manifest | None:
+        """The manifest of an unconfirmed swap that is current or an ancestor of
+        current, else None. Every commit adds 1 to seq, so the walk can stop at the
+        lowest unconfirmed seq. One GET per commit made since by other writers."""
+        if current is None:
+            return None
+        manifest, _etag, key = current
+        lowest = min(unconfirmed.values())
+        while key not in unconfirmed:
+            key = manifest.parent_manifest_key
+            if key is None or manifest.seq <= lowest:
+                return None
+            manifest = Manifest.from_json(self._store.get(key))
+        return manifest
 
     def _back_off(self, failed_attempts: int) -> None:
         """Sleep a random time (full jitter), so that writers that lost the same
