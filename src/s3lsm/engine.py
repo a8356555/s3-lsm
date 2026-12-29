@@ -22,7 +22,7 @@ from .compaction import (
     execute_compaction,
 )
 from .config import EngineConfig
-from .errors import StaleCompaction
+from .errors import StaleCompaction, VersionConflict
 from .manifest import BranchHead, Manifest, ManifestStore, SnapshotInfo, SSTableMeta
 from .memtable import MemTable
 from .record import Lookup
@@ -127,9 +127,13 @@ class Engine:
         if self._memtable.size_bytes >= self._config.memtable_flush_threshold_bytes:
             self.flush()
 
-    def flush(self) -> SSTableMeta | None:
+    def flush(self, expected_seq: int | None = None) -> SSTableMeta | None:
         """Flush the MemTable (values AND tombstones) to a new SSTable and commit.
         No-op (None) if the MemTable is empty.
+
+        ``expected_seq`` is an optional version check: commit only if the branch is
+        still at that manifest seq (0 = nothing committed yet), else drop the batch
+        and raise ``VersionConflict``. Read the seq before the values it guards.
 
         If the pointer swap fails without an answer, the error is raised and the
         batch is kept. The next call first checks whether that swap took effect and
@@ -161,16 +165,21 @@ class Engine:
         # Record the WAL high-water made durable by this flush so a later replay
         # rejects any surviving WAL object at or below it (resurrection guard).
         wal_hw = self._wal.last_written_seq if self._wal is not None else None
-        return self._commit_flush(meta, wal_hw, None, {})
+        return self._commit_flush(meta, wal_hw, expected_seq, {})
 
     def _commit_flush(
         self, meta: SSTableMeta, wal_hw: int | None, expected_seq: int | None, tried: dict[str, int]
     ) -> SSTableMeta:
         def add(base: Manifest) -> Manifest:
+            if expected_seq is not None and base.seq != expected_seq:
+                raise VersionConflict(expected_seq, base.seq)
             return base.with_added_sstable(meta, flushed_wal_seq=wal_hw)
 
         try:
             self._manifests.commit(add, tried)
+        except VersionConflict:
+            self._drop_batch()
+            raise
         except Exception:
             self._unconfirmed = (meta, wal_hw, expected_seq, tried) if tried else None
             raise

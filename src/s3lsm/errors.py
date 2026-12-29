@@ -43,6 +43,16 @@ class StaleCompaction(S3LSMError):
     """
 
 
+class VersionConflict(S3LSMError):
+    """``flush(expected_seq=n)`` found the branch at another seq: someone committed
+    since the caller read. The batch is dropped; read again and retry."""
+
+    def __init__(self, expected: int, actual: int) -> None:
+        super().__init__(f"expected the branch at seq {expected}, found seq {actual}")
+        self.expected = expected
+        self.actual = actual
+
+
 class CorruptSSTable(S3LSMError):
     """An SSTable failed validation: bad magic, an unsupported format version,
     truncated, or a CRC32 checksum that does not match the bytes read."""
