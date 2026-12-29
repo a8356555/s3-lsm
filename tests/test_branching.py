@@ -166,7 +166,7 @@ def test_MUTATION_gc_ignoring_branches_deletes_live_sstable(monkeypatch):
         main, _dev = _setup_shared_sstable_then_compact_main(cfg)
 
         # Mutation: restrict the referenced set to the CALLING branch only.
-        def _only_own_branch(self) -> set[str]:
+        def _only_own_branch(self, heads) -> set[str]:
             m = self.current_manifest()
             return {s.key for s in m.sstables} if m is not None else set()
 

@@ -285,12 +285,21 @@ class Engine:
         # not a single-manifest one — never delete anything a branch head still
         # references (ADR-0005 Decision 2, Option A). Removing this guard silently
         # corrupts sibling branches (proved by test_MUTATION_gc_ignoring_branches).
-        referenced = self._referenced_sstable_keys()
+        heads = self._head_manifests()
+        referenced = self._referenced_sstable_keys(heads)
+        # Each branch lists when IT stopped using a file. A reader of another
+        # branch may still hold that file, so the grace counts from the latest time.
+        unused_since: dict[str, str] = {}
+        for m in (current[0], *heads):
+            for o in m.obsolete:
+                unused_since[o.key] = max(unused_since.get(o.key, ""), o.obsolete_at)
         deletable = [
             o.key
             for o in current[0].obsolete
             if o.key not in referenced
-            and (now - datetime.strptime(o.obsolete_at, _ISO).replace(tzinfo=UTC)).total_seconds()
+            and (
+                now - datetime.strptime(unused_since[o.key], _ISO).replace(tzinfo=UTC)
+            ).total_seconds()
             >= grace_seconds
         ]
         for k in deletable:
@@ -335,14 +344,17 @@ class Engine:
         """This branch's history newest → oldest (walks parent_manifest_key)."""
         return self._manifests.snapshots()
 
-    def _referenced_sstable_keys(self) -> set[str]:
+    def _head_manifests(self) -> list[Manifest]:
+        """The manifest each branch pointer names right now."""
+        return [
+            Manifest.from_json(self._store.get(head.manifest_key))
+            for head in self._manifests.list_branch_heads()
+        ]
+
+    def _referenced_sstable_keys(self, heads: list[Manifest]) -> set[str]:
         """Union of live SSTable keys across ALL branch heads — the set GC must
         never delete from (ADR-0005 Decision 2, Option A)."""
-        referenced: set[str] = set()
-        for head in self._manifests.list_branch_heads():
-            manifest = Manifest.from_json(self._store.get(head.manifest_key))
-            referenced.update(s.key for s in manifest.sstables)
-        return referenced
+        return {s.key for m in heads for s in m.sstables}
 
     # -- helpers ------------------------------------------------------------
     def current_manifest(self) -> Manifest | None:
