@@ -10,7 +10,7 @@ delete and scan key-value pairs. Every file it writes goes to object storage
 |---|---|---|
 | Do two writers lose updates? | 100 of 200 lost. With a version check: 0. | [14](docs/FINDINGS.md#finding-14--two-writers-lose-half-their-updates-unless-flush-checks-the-version) |
 | What if a byte is damaged? | 64% wrong answers without an error. With checksums: 0. | [15](docs/FINDINGS.md#finding-15--a-damaged-byte-is-now-an-error-before-64-of-them-were-silent) |
-| How often to save the log? | Every 100 writes: 100 times fewer requests, up to 99 writes lost in a crash. | [16](docs/FINDINGS.md#finding-16--a-larger-log-batch-saves-requests-not-bytes-and-loses-up-to-batch--1-writes) |
+| How often to save the log? | Every 100 writes instead of every write: $0.05 instead of $5.00 per million writes (calculated), but a crash loses up to 99 writes. | [16](docs/FINDINGS.md#finding-16--a-larger-log-batch-saves-requests-not-bytes-and-loses-up-to-batch--1-writes) |
 | What do deletes cost? | After deleting 90% of a range, its scan reads 25% more bytes until a full compaction. | [17](docs/FINDINGS.md#finding-17--deleting-90-of-a-range-makes-its-scan-and-the-bucket-larger-first) |
 | What do small files cost? | A flush every 10 rows: 139 MB of file lists for 1.2 MB of rows. | [20](docs/FINDINGS.md#finding-20--a-flush-every-10-rows-writes-100-times-more-manifest-bytes-than-data) |
 | Does key order matter? | The right order reads 7 to 45 times fewer bytes, for one question only. | [21](docs/FINDINGS.md#finding-21--a-key-order-helps-only-the-question-it-starts-with) |
@@ -47,7 +47,8 @@ swapping a small pointer file, on the condition that nobody else changed it firs
   28 times fewer bytes than before (4.9 MB → 0.17 MB with 8 files). It does not use
   fewer requests, and a repeated read of the same data costs slightly more bytes.
 
-**What is not shown:** nothing here ran on real S3, and there are no cost figures. The six
+**What is not shown:** nothing here ran on real S3, and the one cost figure is a
+calculation from list prices. The six
 experiments and the fixes of 2026-12-29 ran on the in-memory model only.
 Details: [FINDINGS](docs/FINDINGS.md) · [limitations](docs/FINDINGS.md#limitations).
 

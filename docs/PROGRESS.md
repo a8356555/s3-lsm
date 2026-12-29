@@ -46,7 +46,7 @@ S3 conditional writes and measure what that costs.
 
 ## Not done
 
-Real-S3 measurements, cost figures, a block cache, orphan cleanup, and a MinIO run
+Real-S3 measurements, a measured bill, a block cache, orphan cleanup, and a MinIO run
 of the 2026-12-29 work. The latency in FINDINGS 11–13 is from before the checksum format.
 Old manifests are never deleted. Leveled compaction below level 1 never ran on MinIO.
 Full list:

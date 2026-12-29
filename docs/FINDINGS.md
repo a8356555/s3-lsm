@@ -673,8 +673,14 @@ column were not repeated on MinIO.
   size of the data at every batch size.
 - With batch size 1 no acknowledged write was lost at any of 1,005 crash points, and
   every put costs one request.
-- No price or latency is attached to these counts. Which row is right depends on what
-  a request costs and how many writes may be lost; neither was measured.
+- In money, for a million writes: $5.00 at batch size 1, $0.50 at 10, $0.05 at 100 and
+  $0.005 at 1,000. This is the PUT count times $0.005 per 1,000 PUTs, the list price of S3
+  Standard in us-east-1. It is a calculation, not a bill. The price comes from two
+  third-party pages that agree
+  ([CloudZero, 2026-07-30](https://www.cloudzero.com/blog/s3-pricing),
+  [DevZero, 2026-12-14](https://www.devzero.io/blog/aws-s3-pricing)); the PUT price did not
+  load on the AWS pricing page when it was read on 2026-12-29.
+- Latency was not measured. How many writes may be lost is a decision, not a measurement.
 
 ### Finding 17 — deleting 90% of a range makes its scan and the bucket larger first
 
@@ -981,8 +987,9 @@ What was **not** done, in one place:
 
 - **Nothing here ran on real S3.** Every number in this repo is from MinIO on the same
   machine or from the in-memory model. MinIO and AWS S3 were not compared.
-- **No cost figures.** Finding 16 has WAL PUTs per million writes, scaled up from 1,000
-  writes, without a price. Requests per million writes against flush size were not measured.
+- **One cost figure, and it is calculated.** Finding 16 multiplies WAL PUTs per million
+  writes, scaled up from 1,000 writes, by a list price. No bill was measured. Requests per
+  million writes against flush size were not measured.
 - **Engine benchmarks are small and local.** One key and value size, up to 7.7 MB of
   data, on a shared machine (Findings 11–13). Latency was measured before the checksum
   format; the counts were measured again with it.
