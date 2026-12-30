@@ -1,12 +1,14 @@
 """engine.transaction(): several reads and writes as one unit (Finding 24, ADR-0006).
 
-In-memory model of S3 (tests/crash/faulty_store.py), except the last test (MinIO).
+In-memory model of S3 (tests/crash/faulty_store.py), except the last two tests (MinIO).
 """
 
 from __future__ import annotations
 
 import random
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -544,3 +546,44 @@ def test_transactions_on_minio(config):
             assert (tx.get("A"), tx.get("B")) == (b"70", b"130")
             tx.put("A", "40")
     assert _balances(Engine.open(config)) == {"A": 65, "B": 135}
+
+
+@pytest.mark.integration
+def test_transfers_from_four_threads_at_the_same_time_on_minio(config):
+    """One engine per thread. A fifth thread adds up all accounts in one transaction."""
+    _accounts(config, **dict.fromkeys(KEYS, 100))
+    done = threading.Event()
+
+    def transfers(seed: int) -> Counter[str]:
+        rng, e, moved = random.Random(seed), Engine.open(config), Counter()
+        for _ in range(10):
+            src, dst = rng.sample(KEYS, 2)
+            while True:
+                try:
+                    with e.transaction() as tx:
+                        a, b = int(tx.get(src)), int(tx.get(dst))
+                        tx.put(src, str(a - 7))
+                        tx.put(dst, str(b + 7))
+                    break
+                except VersionConflict:
+                    done.wait(rng.random() * 0.03)
+            moved[src] -= 7
+            moved[dst] += 7
+        return moved
+
+    def sums() -> list[int]:
+        e, seen = Engine.open(config), []
+        while not done.is_set():
+            with e.transaction() as tx:
+                seen.append(sum(int(tx.get(k)) for k in KEYS))
+        return seen
+
+    with ThreadPoolExecutor(5) as pool:
+        reader = pool.submit(sums)
+        try:
+            moved = list(pool.map(transfers, range(4)))
+        finally:
+            done.set()
+    assert set(reader.result()) == {600}
+    want = {k: 100 + sum(m[k] for m in moved) for k in KEYS}
+    assert _balances(Engine.open(config)) == want

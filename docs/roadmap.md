@@ -40,7 +40,7 @@
 - A call for a full compaction, so that tombstones can be dropped on request
 - Conflict detection per key (the version check is per branch, also for transactions)
 - Transactions that a compaction or GC does not reject (needs a new field in the manifest)
-- Transactions with engines that run at the same time, and their latency
+- Transactions from separate processes, and their latency
 - Checksums for manifests, pointers and WAL objects; repair of a damaged SSTable
 - A commit with a lost reply across a process restart, also for transactions
 - Crash scan with two branches, a clock, and damaged bytes

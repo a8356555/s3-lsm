@@ -40,7 +40,7 @@ S3 conditional writes and measure what that costs.
   writes with one pointer swap, if the branch did not move (ADR-0006); the crash scan covers
   it (1,202 crashes, 1,202 lost replies over 13 workloads); experiment E8 measures wrong sums
   without it and rejected commits with 1 to 8 writers (FINDINGS 24).
-- **Tests:** 409 collected. 389 run without Docker; 20 need MinIO. All 409 passed with
+- **Tests:** 410 collected. 389 run without Docker; 21 need MinIO. All 410 passed with
   MinIO running on 2026-12-30.
   CI runs lint and the full suite.
 
@@ -60,7 +60,8 @@ of the work since 2026-12-29. The latency in FINDINGS 11–13 is from before the
 Old manifests are never deleted. Leveled compaction below level 1 and split output never ran
 on MinIO. A compaction still rewrites every file in its key range, also files without a
 changed key, and nothing picks a target file size. A transaction is rejected by any commit to
-its branch, also by a compaction, and was never tested with engines that run at the same time.
+its branch, also by a compaction. At the same time it was tested with threads only (one test
+on MinIO), not with separate processes.
 Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 

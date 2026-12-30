@@ -74,7 +74,7 @@ on a busy shared machine and is only in FINDINGS:
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 409 tests; 20 of them need MinIO
+./.venv/bin/pytest -q                       # 410 tests; 21 of them need MinIO
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, 15 minutes or more
 ./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, 23, 24, in memory, 1 to 3 minutes
@@ -138,7 +138,8 @@ to an earlier version ([ADR-0005](docs/decisions/0005-branching-and-gc-dag.md)).
   leveled compaction down to level 2 (with one output file and with several), garbage
   collection, restore, transactions, and the log.
 - Transactions also with random runs of four engines that take turns, compared with the same
-  transfers applied one after another, in memory. Never with engines that run at the same time.
+  transfers applied one after another, in memory. One test on MinIO runs four writers at the
+  same time in threads.
 - Leveled and tiered compaction also with random runs against a dict, down to level 2 or
   deeper, in memory; leveled also with split output. Leveled compaction below level 1 never ran on MinIO.
 - With their own tests only: checksums, version check, bloom filter, range scan, branches.

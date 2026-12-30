@@ -1172,8 +1172,13 @@ no MinIO went red for at least one of them. One fault, cleaning the log after th
 instead of before it, was not found at first; the lost-reply scan and one test were made
 stricter and now find it.
 
-**Not shown:** engines that run at the same time in threads or processes, latency, other
-timings than these. One test with two engines and one conflict runs on MinIO.
+**On MinIO** there are two tests: two engines with one conflict, and four threads that make 10
+transfers each at the same time while a fifth adds up all accounts in one transaction. Every
+sum was right. Without the version check, or with reads from the current version, the second
+test fails.
+
+**Not shown:** engines in separate processes or on separate machines, latency, other timings
+than these.
 
 ## Limitations
 
@@ -1192,7 +1197,7 @@ What was **not** done, in one place:
   comparison with the earlier local-disk LSM tree.
 - **Not measured on MinIO or S3:** everything since 2026-12-29 (Findings 14–24, the
   fixes, split output and the extended crash scan) ran on the in-memory model, except one cell of
-  Finding 16, one transaction test and the unchanged integration tests.
+  Finding 16, two transaction tests and the unchanged integration tests.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
   with restore on one branch is tested (Findings 9 and 18); WAL with more than one
