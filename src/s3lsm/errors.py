@@ -44,13 +44,33 @@ class StaleCompaction(S3LSMError):
 
 
 class VersionConflict(S3LSMError):
-    """``flush(expected_seq=n)`` found the branch at another seq: someone committed
-    since the caller read. The batch is dropped; read again and retry."""
+    """``flush(expected_seq=n)`` or the end of a transaction found the branch at another
+    seq: someone committed since the caller read. The batch is dropped; read again and
+    retry (for a transaction: run the whole block again)."""
 
     def __init__(self, expected: int, actual: int) -> None:
         super().__init__(f"expected the branch at seq {expected}, found seq {actual}")
         self.expected = expected
         self.actual = actual
+
+
+class CommitOutcomeUnknown(S3LSMError):
+    """The pointer swap of a transaction got no answer: it may be committed or not.
+
+    Do not run the transaction again yet, its changes could be applied twice. Call
+    ``flush()`` on the same engine: if it returns, the transaction is committed, once; if
+    it raises ``VersionConflict``, nothing was committed and the transaction can be run
+    again. Until then the engine refuses ``put``, ``delete`` and new transactions.
+
+    Also raised by ``transaction()`` if an earlier ``flush(expected_seq=n)`` got no answer.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "a commit got no answer, so it may or may not have taken effect. Do not run it "
+            "again: call flush() on this engine first. If flush() returns, it is committed; "
+            "if it raises VersionConflict, it is not, and you can run it again"
+        )
 
 
 class CorruptSSTable(S3LSMError):

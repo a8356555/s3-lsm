@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -22,7 +23,7 @@ from .compaction import (
     execute_compaction,
 )
 from .config import EngineConfig
-from .errors import StaleCompaction, VersionConflict
+from .errors import CommitOutcomeUnknown, StaleCompaction, VersionConflict
 from .manifest import BranchHead, Manifest, ManifestStore, SnapshotInfo, SSTableMeta
 from .memtable import MemTable
 from .record import Lookup
@@ -61,6 +62,42 @@ def _validate_branch_name(name: str) -> None:
         raise ValueError(f"branch name may not contain '/': {name!r}")
 
 
+class Transaction:
+    """Reads and writes inside one ``with engine.transaction() as tx`` block.
+
+    Reads use the manifest loaded at the start, with this transaction's own writes on
+    top. Writes stay in memory, however many there are, until the block ends."""
+
+    def __init__(self, engine: Engine, manifest: Manifest | None) -> None:
+        self._engine = engine
+        self._manifest = manifest
+        self._start_seq = manifest.seq if manifest is not None else 0
+        self._writes = MemTable()
+        self._closed = False
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("this transaction has ended")
+
+    def get(self, key: str | bytes) -> bytes | None:
+        self._check_open()
+        return self._engine._get(_as_bytes(key), self._writes, lambda: self._manifest)
+
+    def scan(
+        self, start: str | bytes | None = None, end: str | bytes | None = None
+    ) -> Iterator[tuple[bytes, bytes]]:
+        self._check_open()
+        return self._engine._scan(start, end, self._writes, lambda: self._manifest)
+
+    def put(self, key: str | bytes, value: str | bytes) -> None:
+        self._check_open()
+        self._writes.put(_as_bytes(key), _as_bytes(value))
+
+    def delete(self, key: str | bytes) -> None:
+        self._check_open()
+        self._writes.delete(_as_bytes(key))
+
+
 class Engine:
     def __init__(self, config: EngineConfig) -> None:
         self._config = config
@@ -86,8 +123,12 @@ class Engine:
         self.on_after_sstable_put: Callable[[], None] = lambda: None
         # A flush whose pointer swap failed without an answer (timeout, ...):
         # (SSTable, WAL high-water, expected_seq, {manifest key: seq} of the swaps
-        # tried). The next put, delete or flush settles it before anything else.
-        self._unconfirmed: tuple[SSTableMeta, int | None, int | None, dict[str, int]] | None = None
+        # tried, is it a transaction). The next put, delete or flush settles it before
+        # anything else; for a transaction only flush does, see _refuse_write.
+        self._unconfirmed: (
+            tuple[SSTableMeta, int | None, int | None, dict[str, int], bool] | None
+        ) = None
+        self._transaction_open = False
 
     @classmethod
     def open(cls, config: EngineConfig) -> Engine:
@@ -111,6 +152,7 @@ class Engine:
     # -- write path ---------------------------------------------------------
     def put(self, key: str | bytes, value: str | bytes) -> None:
         k, v = _as_bytes(key), _as_bytes(value)
+        self._refuse_write()
         if self._unconfirmed is not None:
             self.flush()
         if self._wal is not None:
@@ -120,6 +162,7 @@ class Engine:
 
     def delete(self, key: str | bytes) -> None:
         k = _as_bytes(key)
+        self._refuse_write()
         if self._unconfirmed is not None:
             self.flush()
         if self._wal is not None:
@@ -141,14 +184,21 @@ class Engine:
 
         If the pointer swap fails without an answer, the error is raised and the
         batch is kept. The next call first checks whether that swap took effect and
-        commits again only if it did not."""
+        commits again only if it did not. This also settles a transaction that ended
+        with ``CommitOutcomeUnknown``."""
+        self._refuse_in_transaction()
         if self._unconfirmed is not None:
-            meta, wal_hw, expected_seq, tried = self._unconfirmed
-            return self._commit_flush(meta, wal_hw, expected_seq, tried)
+            return self._commit_flush(*self._unconfirmed)
         items = self._memtable.sorted_items()
         if not items:
             return None
+        meta = self._write_sstable(items)
+        # Record the WAL high-water made durable by this flush so a later replay
+        # rejects any surviving WAL object at or below it (resurrection guard).
+        wal_hw = self._wal.last_written_seq if self._wal is not None else None
+        return self._commit_flush(meta, wal_hw, expected_seq, {})
 
+    def _write_sstable(self, items: list[tuple[bytes, Lookup]]) -> SSTableMeta:
         blob = encode_sstable(items, self._config.block_size)
         sst_key = self._config.key("sstable", f"{uuid.uuid4().hex}.sst")
         self._store.put_if_absent(sst_key, blob)  # immutable, unique key
@@ -158,7 +208,7 @@ class Engine:
         self.on_after_sstable_put()
 
         reader = SSTableReader(blob)
-        meta = SSTableMeta(
+        return SSTableMeta(
             key=sst_key,
             min_key=reader.min_key,
             max_key=reader.max_key,
@@ -166,14 +216,19 @@ class Engine:
             size_bytes=len(blob),
             level=0,  # created_seq stamped by with_added_sstable
         )
-        # Record the WAL high-water made durable by this flush so a later replay
-        # rejects any surviving WAL object at or below it (resurrection guard).
-        wal_hw = self._wal.last_written_seq if self._wal is not None else None
-        return self._commit_flush(meta, wal_hw, expected_seq, {})
 
     def _commit_flush(
-        self, meta: SSTableMeta, wal_hw: int | None, expected_seq: int | None, tried: dict[str, int]
+        self,
+        meta: SSTableMeta,
+        wal_hw: int | None,
+        expected_seq: int | None,
+        tried: dict[str, int],
+        transaction: bool = False,
     ) -> SSTableMeta:
+        # A transaction has nothing in the MemTable or the WAL to forget. Touching the
+        # WAL after its commit could raise, and the caller would take that for a failure.
+        forget = self._forget_unconfirmed if transaction else self._drop_batch
+
         def add(base: Manifest) -> Manifest:
             if expected_seq is not None and base.seq != expected_seq:
                 raise VersionConflict(expected_seq, base.seq)
@@ -182,13 +237,20 @@ class Engine:
         try:
             self._manifests.commit(add, tried)
         except VersionConflict:
-            self._drop_batch()
+            forget()
             raise
-        except Exception:
-            self._unconfirmed = (meta, wal_hw, expected_seq, tried) if tried else None
+        except Exception as e:
+            self._unconfirmed = (
+                (meta, wal_hw, expected_seq, tried, transaction) if tried else None
+            )
+            if tried and transaction:
+                raise CommitOutcomeUnknown() from e
             raise
-        self._drop_batch()
+        forget()
         return meta
+
+    def _forget_unconfirmed(self) -> None:
+        self._unconfirmed = None
 
     def _drop_batch(self) -> None:
         """The batch is committed (or rejected): forget it, then retire the WAL.
@@ -201,20 +263,80 @@ class Engine:
             self._wal.drop_pending()
             wal.retire_all(self._store, self._config)
 
+    # -- transactions (ADR-0006) ----------------------------------------------
+    @contextmanager
+    def transaction(self) -> Iterator[Transaction]:
+        """Several reads and writes as one unit::
+
+            with engine.transaction() as tx:
+                a = int(tx.get("A"))
+                tx.put("A", str(a - 30))
+
+        All reads see the branch as it was at the start. When the block ends, all writes
+        are committed with one pointer swap, only if nobody committed to the branch since
+        the start (any key, also a compaction or a GC); else ``VersionConflict``, and the
+        caller runs the whole block again. An exception in the block discards the writes.
+        Without writes nothing is committed and there is no conflict.
+
+        Writes still in the MemTable are flushed first. Until the block ends the engine
+        refuses ``put``, ``delete``, ``flush`` and a second transaction.
+
+        ``CommitOutcomeUnknown``: the commit got no answer. Do not run the block again
+        before ``flush()`` has settled it. Any other error means nothing was committed."""
+        self._refuse_write()
+        if self._unconfirmed is not None and self._unconfirmed[2] is not None:
+            # An earlier flush(expected_seq=...). Settling it here could raise a
+            # VersionConflict that the caller would take for this transaction's.
+            raise CommitOutcomeUnknown()
+        self.flush()
+        tx = Transaction(self, self.current_manifest())
+        self._transaction_open = True
+        try:
+            yield tx
+        finally:
+            tx._closed = True
+            self._transaction_open = False
+        items = tx._writes.sorted_items()
+        if not items:
+            return
+        if self._wal is not None:
+            # A put that raised may still have reached the log. Replayed after a crash, it
+            # would hide what this transaction commits. Everything else in the log was
+            # flushed at the start. Before the commit, so a failure here is a clean one.
+            wal.retire_all(self._store, self._config)
+        self._commit_flush(self._write_sstable(items), None, tx._start_seq, {}, transaction=True)
+
+    def _refuse_in_transaction(self) -> None:
+        if self._transaction_open:
+            raise RuntimeError(
+                "a transaction is open on this engine: use its own put, delete, get and scan"
+            )
+
+    def _refuse_write(self) -> None:
+        """Nothing new starts while a transaction is open or its outcome is unknown. If a
+        put settled it on the side, the caller would never learn the outcome."""
+        self._refuse_in_transaction()
+        if self._unconfirmed is not None and self._unconfirmed[4]:
+            raise CommitOutcomeUnknown()
+
     # -- read path ----------------------------------------------------------
     def get(self, key: str | bytes) -> bytes | None:
-        k = _as_bytes(key)
+        return self._get(_as_bytes(key), self._memtable, self.current_manifest)
+
+    def _get(
+        self, k: bytes, memtable: MemTable, load_manifest: Callable[[], Manifest | None]
+    ) -> bytes | None:
         # Readers consulted after the manifest-level zone-map prune (mutation-tested).
         self.last_sstables_read = 0
 
-        mv = self._memtable.lookup(k)
+        mv = memtable.lookup(k)
         if mv is not None:  # memtable is newest; a tombstone here means deleted
             return mv if isinstance(mv, bytes) else None
 
-        current = self._manifests.load_current()
-        if current is None:
+        manifest = load_manifest()
+        if manifest is None:
             return None
-        for meta in current[0].live_by_recency():
+        for meta in manifest.live_by_recency():
             if k < meta.min_key or k > meta.max_key:
                 continue  # manifest-level zone-map prune (skip whole SSTable)
             self.last_sstables_read += 1
@@ -229,19 +351,28 @@ class Engine:
         """Yield (key, value) for start <= key < end, merged newest-wins across
         MemTable + live SSTables, tombstones skipped. SSTables not overlapping
         [start,end) are never opened (``last_scan_sstables_opened`` proves it)."""
+        return self._scan(start, end, self._memtable, self.current_manifest)
+
+    def _scan(
+        self,
+        start: str | bytes | None,
+        end: str | bytes | None,
+        memtable: MemTable,
+        load_manifest: Callable[[], Manifest | None],
+    ) -> Iterator[tuple[bytes, bytes]]:
         s = _as_bytes(start) if start is not None else None
         e = _as_bytes(end) if end is not None else None
         self.last_scan_sstables_opened = 0
 
         merged: dict[bytes, Lookup] = {}
         # MemTable is newest — setdefault means newer sources are never overwritten.
-        for k, v in self._memtable.sorted_items():
+        for k, v in memtable.sorted_items():
             if self._in_range(k, s, e):
                 merged.setdefault(k, v)
 
-        current = self._manifests.load_current()
-        if current is not None:
-            for meta in current[0].live_by_recency():
+        manifest = load_manifest()
+        if manifest is not None:
+            for meta in manifest.live_by_recency():
                 if not self._overlaps(meta, s, e):
                     continue
                 self.last_scan_sstables_opened += 1
