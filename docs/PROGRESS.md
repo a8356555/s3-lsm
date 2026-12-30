@@ -1,7 +1,7 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-12-29, branch `fix/level-order-and-layout` (not merged), on top of `main`
-> at `335e079`
+> Updated: 2026-12-30, branch `feat/split-output` (not merged), on top of `main`
+> at `ffd41c7`
 
 ## Goal
 
@@ -32,8 +32,12 @@ S3 conditional writes and measure what that costs.
   leveled workload down to level 2 (797 crashes, 797 lost replies over 11 workloads),
   experiments on small files and key order (FINDINGS 20, 21), and the request and byte
   counts of FINDINGS 11 and 13 measured again on MinIO.
-- **Tests:** 297 collected. 278 run without Docker; 19 need MinIO. All 297 passed with
-  MinIO running on 2026-12-29.
+- **Split output and number of files** (2026-12-30): `compaction_target_file_bytes` cuts the
+  output of a leveled compaction into several files, off by default; the crash scan covers
+  it (1,048 crashes, 1,048 lost replies over 12 workloads); experiment E7 measures 1 to
+  10,000 files for the same rows (FINDINGS 23).
+- **Tests:** 371 collected. 352 run without Docker; 19 need MinIO. All 371 passed with
+  MinIO running on 2026-12-30.
   CI runs lint and the full suite.
 
 ## Decisions
@@ -47,8 +51,10 @@ S3 conditional writes and measure what that costs.
 ## Not done
 
 Real-S3 measurements, a measured bill, a block cache, orphan cleanup, and a MinIO run
-of the 2026-12-29 work. The latency in FINDINGS 11–13 is from before the checksum format.
-Old manifests are never deleted. Leveled compaction below level 1 never ran on MinIO.
+of the work since 2026-12-29. The latency in FINDINGS 11–13 is from before the checksum format.
+Old manifests are never deleted. Leveled compaction below level 1 and split output never ran
+on MinIO. A compaction still rewrites every file in its key range, also files without a
+changed key, and nothing picks a target file size.
 Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 

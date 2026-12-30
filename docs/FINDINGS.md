@@ -5,7 +5,7 @@
 > the measurements in this repo. Each one names the file it rests on.
 >
 > Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10), the
-> branching results (A2) and Findings 14–22 use an in-memory model of S3; one cell of
+> branching results (A2) and Findings 14–23 use an in-memory model of S3; one cell of
 > Finding 16 was repeated on MinIO. Nothing here was measured on real S3; see
 > [Limitations](#limitations).
 
@@ -30,6 +30,7 @@ one list, and the branching results have their own numbers, F-A2-1 to F-A2-4.
 | 20 | [Small files](#finding-20--a-flush-every-10-rows-writes-100-times-more-manifest-bytes-than-data) | model |
 | 21 | [Key order](#finding-21--a-key-order-helps-only-the-question-it-starts-with) | model |
 | 22 | [Newer file formats](#finding-22--a-manifest-from-a-newer-format-was-read-and-rewritten) | model |
+| 23 | [Number of files](#finding-23--too-few-files-make-a-small-change-expensive-too-many-make-the-file-list-expensive) | model |
 
 ---
 
@@ -233,10 +234,22 @@ value.
 | Lost replies, one at every storage operation | 101 | 134 | 235 | 0 |
 
 With the 10 workloads above that is 797 crashes and 797 lost replies. A seventh rule was
-added with it: ⑦ a `scan` and a `get` by the engine itself return what the model says. The
+added with this workload: ⑦ a `scan` and a `get` by the engine itself return what the model says. The
 other six read the store without the engine, so a wrong read could not break them. Rule ⑦
 runs on the leveled workload in all four modes, and on the 10 tiered workloads without
 the WAL. The addition takes about 3 seconds of test time.
+
+**Fourth addition, 2026-12-30: the same leveled workload with split output** (Finding 23).
+`compaction_target_file_bytes=24`, so 4 of its 9 compactions write two files. All seven
+rules, both strategies of the log.
+
+| | none | wal | total | Violations |
+|---|---|---|---|---|
+| Crashes, one before every storage operation | 109 | 142 | 251 | 0 |
+| Lost replies, one at every storage operation | 109 | 142 | 251 | 0 |
+
+The total is now **1,048 crashes and 1,048 lost replies** over 12 workloads: 11 scripts, of
+which the leveled one runs twice, with one output file per compaction and with several.
 
 Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`). It
 has one writer, plus one scripted second writer in the lost-reply mode. It checks the
@@ -305,6 +318,7 @@ The checks added on 2026-12-29 each have a mutation that puts the old code back
 | **M7** a retry never asks whether the first swap took effect | lost reply, `overwrite_same_key` | 1 of 21 runs (1 of 33 with WAL): I1 `want b'newer, from the other writer' got b'3'` |
 | **M8** flush deletes the log before it clears the MemTable | lost reply with WAL, `overwrite_same_key` | 2 of 33 runs: I1, same message |
 | **M9** files are ordered by `created_seq` only (Finding 19) | crash, leveled workload | 37 of 102 runs: I7 `scan of b't': want b'new' got b'old'`; in 20 of them also I1 and I3 |
+| **M10** a compaction commits its output files one after the other (Finding 23; this was never the engine's behaviour) | crash, leveled workload with split output | 12 of 122 runs: I1 `committed key b'u' lost/wrong: want b'old' got None` |
 
 M7 fires in 1 run of 21 because the workload has three flushes of the same key: after
 the first two, a later flush by the same engine overwrites the other writer's value,
@@ -981,6 +995,77 @@ Two limits. Without the WAL, `Engine.open` reads nothing, so the error comes wit
 read or flush; a refused flush leaves its SSTable as an orphan. And engines from before this
 change still do not check.
 
+### Finding 23 — too few files make a small change expensive, too many make the file list expensive
+
+Until 2026-12-30 every compaction wrote one file, so a level could end up as one large file.
+`compaction_target_file_bytes` now cuts the output of a leveled compaction into files of
+about that size. It is off by default.
+
+Setup (E7): 100,000 rows with 16-byte keys and 100-byte values (11.6 MB), loaded in one
+flush and cut by one compaction into 1 to 10,000 files on level 1. Three questions, each
+asked by a new engine with nothing cached: get one key (mean of 20), change 100
+neighbouring rows, change 100 rows spread evenly over all keys. A change is one flush and
+one compaction. Its bytes are read plus written, with the manifests; the pointer swaps, about
+100 bytes each, are not in the written bytes.
+
+| Files | Manifest bytes | Get: requests / bytes | of that, manifest | Change 100 neighbours: read + written | of that, manifests | Change 100 spread: read + written |
+|---|---|---|---|---|---|---|
+| 1 | 621 | 5 / 306,569 | 0.2% | 25,656,310 | 0.01% | 25,656,310 |
+| 10 | 3,148 | 4 / 40,142 | 8% | 2,599,171 | 0.4% | 25,667,008 |
+| 100 | 28,238 | 4 / 65,232 | 43% | 367,931 | 23% | 25,769,648 |
+| 1,000 | 277,338 | 4 / 294,488 | 94% | 910,586 | 91% | 26,593,927 |
+| 10,000 | 2,750,338 | 4 / 2,753,063 | 99.9% | 8,306,338 | 99% | 36,683,617 |
+
+Requests, reads plus objects written: the neighbouring change needs 11 to 13 up to 1,000
+files and 29 with 10,000. The spread change needs 11, 29, 209, 1,991 and 19,811.
+
+**Interpretation:**
+
+- **Too few files.** With one file, 100 changed rows rewrite all 100,000. A get reads the
+  index and bloom filter of the whole file, which are most of its 306,569 bytes.
+- **Too many files.** The manifest lists every file, about 275 bytes each. A new reader reads
+  all of it, and a flush plus a compaction write it twice. With 10,000 files a get reads 9
+  times more bytes than with one file.
+- **The best number depends on the question.** In this table it is 10 files for the get and
+  100 for the neighbouring change. It also depends on the amount of data, the row size, and
+  how many rows change at once. 10 to 100 files is a result for 11.6 MB and this work, not a
+  general rule.
+- **Splitting does not help spread changes.** They rewrite everything, whatever the number of
+  files, and with 10,000 files they cost 43% more bytes. Part of that is this engine's choice
+  of files: a compaction takes every file between the lowest and the highest changed key.
+  With 1,000 files, 100 hold a changed row and 991 were rewritten. Choosing files one by one
+  should help there (not built). With 100 files or fewer every file holds a changed row, so
+  it would not.
+- **Deletes stay longer.** After deleting 100 neighbouring rows and compacting, the case with
+  one file has 0 tombstones left (the markers that a delete writes), all others have 100. The
+  engine drops them only when a compaction includes every file (Finding 17), and with split
+  output a small change no longer does that.
+
+**Files here, partitions elsewhere.** This engine has no partitions; the numbers are about the
+files of one level. It is the same kind of trade-off as choosing the number of partitions of
+a table on a data lake: few large pieces make a small change rewrite a lot, many small pieces
+make the list of pieces large. No such system was measured, so the numbers do not carry
+over.
+
+**What changed in the engine besides the cut.** Leveled compaction limits a level to
+`leveled_fanout` files (10). With that rule, one compaction that wrote 100 files was followed
+by 450 more, each of which moved one file down, until level 10. With the option on, level L
+holds up to `leveled_fanout ** L` files, and all files over the limit move in one compaction.
+The same load now takes 2 compactions and ends on level 2; 1,000 files take 3 and end on
+level 3. With the option off the old rule is unchanged.
+
+Tiered compaction counts files per level, so the parts of one output would start the next
+merge. The combination raises `ValueError`.
+
+**Evidence** (in-memory store): 50 random runs with split output compared with a dict (20 with
+values up to three times the target size, 20 with a compaction after every flush, 10 that
+switch between tiered, leveled and split), and the crash scan (Finding 9). The first
+20 also check that the files of a level never overlap and that compaction ends.
+
+**Not shown:** latency, a warm reader, a history of many flushes and compactions, data larger
+than 11.6 MB, MinIO. The experiment turns the limit per level off to keep all files on one
+level; with the default limit a small change can stay on level 1 at first and costs differently.
+
 ## Limitations
 
 What was **not** done, in one place:
@@ -996,8 +1081,8 @@ What was **not** done, in one place:
   Range scans, the WAL and the storage held until GC are counted in bytes and requests
   on the in-memory model only (Findings 16 and 17), with no latency. Not measured: a
   comparison with the earlier local-disk LSM tree.
-- **Not measured on MinIO or S3:** everything from 2026-12-29 (Findings 14–22, the
-  fixes and the extended crash scan) ran on the in-memory model, except one cell of
+- **Not measured on MinIO or S3:** everything since 2026-12-29 (Findings 14–23, the
+  fixes, split output and the extended crash scan) ran on the in-memory model, except one cell of
   Finding 16 and the unchanged integration tests.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
@@ -1018,7 +1103,14 @@ What was **not** done, in one place:
 - **botocore does not retry.** Every request is sent once, so a read that fails once
   raises. Nothing in the engine retries reads.
 - **No call for a full compaction.** Tombstones and the values they hide are dropped
-  only when the strategy picks every file at once (Finding 17).
+  only when the strategy picks every file at once (Finding 17). With split output
+  (`compaction_target_file_bytes`) that is rare, so tombstones stay longer (Finding 23).
+- **Split output is new and off by default.** The target counts the entries only; index and
+  bloom filter come on top. A compaction takes every file between its lowest and highest key,
+  also files that hold none of the changed keys. An existing large file is cut only when a
+  compaction reads it. Nothing picks a good target size (Finding 23).
+- **No compaction is started because files are small.** A flush whose keys fall between the
+  files of level 1 becomes its own file there, however small, with split output or without.
 - **Two compactions at the same time waste work.** The one that commits last finds its
   inputs already replaced, drops its result and leaves the merged object as an orphan.
   Until 2026-12-28 it committed anyway and could bring back a deleted key; the check is
@@ -1033,7 +1125,8 @@ What was **not** done, in one place:
 - **Orphans are not cleaned up.** GC deletes only the files on the obsolete list:
   compaction inputs and files dropped by a restore. Objects left by a crash, a lost
   commit race or a rejected version check stay in the bucket. A flush that gives up
-  also leaves its SSTable, and the next flush writes a new one.
+  also leaves its SSTable, and the next flush writes a new one. With split output, a crash
+  or a dropped compaction can leave several.
 - **Old manifests are never deleted**, by GC or by anything else. With a flush every 10
   rows they were 98.8% of the bucket after GC (Finding 20).
 - **GC is manual.** Nothing in `src/` calls `collect_garbage`; the caller has to.

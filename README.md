@@ -14,8 +14,9 @@ delete and scan key-value pairs. Every file it writes goes to object storage
 | What do deletes cost? | After deleting 90% of a range, its scan reads 25% more bytes until a full compaction. | [17](docs/FINDINGS.md#finding-17--deleting-90-of-a-range-makes-its-scan-and-the-bucket-larger-first) |
 | What do small files cost? | A flush every 10 rows: 139 MB of file lists for 1.2 MB of rows. | [20](docs/FINDINGS.md#finding-20--a-flush-every-10-rows-writes-100-times-more-manifest-bytes-than-data) |
 | Does key order matter? | The right order reads 7 to 45 times fewer bytes, for one question only. | [21](docs/FINDINGS.md#finding-21--a-key-order-helps-only-the-question-it-starts-with) |
+| How many files should the data be cut into? | Changing 100 neighbouring rows of 100,000: 25.7 MB of reads and writes with 1 file, 0.4 MB with 100, 8.3 MB with 10,000. Changes spread over all keys gain nothing. | [23](docs/FINDINGS.md#finding-23--too-few-files-make-a-small-change-expensive-too-many-make-the-file-list-expensive) |
 
-All six ran on an in-memory model of S3 and count requests and bytes, not seconds.
+All seven ran on an in-memory model of S3 and count requests and bytes, not seconds.
 
 **Why that is hard.** Files in object storage cannot be edited in place. If the
 program dies halfway through a save, or two writers save at once, data could be
@@ -24,9 +25,9 @@ swapping a small pointer file, on the condition that nobody else changed it firs
 
 **What the tests show:**
 
-- **Crashes did not corrupt committed data in the tested workloads.** 797 simulated
-  crashes, one before every storage operation of 11 scripted workloads, broke 0 recovery
-  rules. So did 797 runs in which an operation took effect but its reply was lost. Both ran
+- **Crashes did not corrupt committed data in the tested workloads.** 1,048 simulated
+  crashes, one before every storage operation of 12 scripted workloads, broke 0 recovery
+  rules. So did 1,048 runs in which an operation took effect but its reply was lost. Both ran
   on the in-memory model. A real process killed mid-save against MinIO, a local
   S3-compatible server, also left committed data readable. Writes not yet committed are
   lost by default; the log can recover them.
@@ -48,8 +49,8 @@ swapping a small pointer file, on the condition that nobody else changed it firs
   fewer requests, and a repeated read of the same data costs slightly more bytes.
 
 **What is not shown:** nothing here ran on real S3, and the one cost figure is a
-calculation from list prices. The six
-experiments and the fixes of 2026-12-29 ran on the in-memory model only.
+calculation from list prices. The seven
+experiments and the engine changes since 2026-12-29 ran on the in-memory model only.
 Details: [FINDINGS](docs/FINDINGS.md) · [limitations](docs/FINDINGS.md#limitations).
 
 ## Key numbers (local MinIO, not real S3)
@@ -72,10 +73,10 @@ on a busy shared machine and is only in FINDINGS:
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 297 tests; 19 of them need MinIO
+./.venv/bin/pytest -q                       # 371 tests; 19 of them need MinIO
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, 15 minutes or more
-./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, in memory, under a minute
+./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, 23, in memory, about a minute
 ```
 
 ```python
@@ -104,7 +105,7 @@ unsaved batch stays in memory, so `flush` can be called again. If a swap fails w
 an answer (a timeout), the next call first checks whether it took effect.
 
 **Also built:** deletes · CRC32 checksums in SSTables · an optional version check on
-flush · compaction (tiered, or leveled) · bloom filters and range scan · delayed-deletion
+flush · compaction (tiered, or leveled with an optional target size for its output files) · bloom filters and range scan · delayed-deletion
 garbage collection ([ADR-0003](docs/decisions/0003-orphan-object-cleanup.md)) ·
 an optional batched write-ahead log that recovers data not yet committed at a crash
 ([ADR-0004](docs/decisions/0004-wal-durability-tradeoff.md)) · branches and restore
@@ -113,9 +114,10 @@ to an earlier version ([ADR-0005](docs/decisions/0005-branching-and-gc-dag.md)).
 **How far each part was tested:**
 
 - With a crash at every storage operation, in memory: flush, deletes, tiered compaction,
-  leveled compaction down to level 2, garbage collection, restore, and the log.
+  leveled compaction down to level 2 (with one output file and with several), garbage
+  collection, restore, and the log.
 - Leveled and tiered compaction also with random runs against a dict, down to level 2 or
-  deeper, in memory. Leveled compaction below level 1 never ran on MinIO.
+  deeper, in memory; leveled also with split output. Leveled compaction below level 1 never ran on MinIO.
 - With their own tests only: checksums, version check, bloom filter, range scan, branches.
 - Not tested: the log together with more than one branch, and anything on real S3.
 

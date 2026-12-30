@@ -13,6 +13,8 @@
   commit retry limit with random waits, tiered vs leveled on local MinIO
   (FINDINGS 11–13).
 
+- **Split output** (2026-12-30): leveled compaction can cut its output into files of a target
+  size, and the cost of 1 to 10,000 files is measured (FINDINGS 23).
 - **Order of files, format check, two more experiments** (2026-12-29): leveled compaction
   no longer returns old values, a newer manifest format is refused, the crash scan reaches
   level 2, and small files and key order are measured (FINDINGS 19–22).
@@ -24,8 +26,9 @@
 ## Not done (no date set)
 
 - Real-S3 run: commit latency compared with MinIO
-- Leveled compaction below level 1 on MinIO, and a benchmark that reaches it
-- The fixes and experiments of 2026-12-29 on MinIO (they ran on the in-memory model)
+- Leveled compaction below level 1 and split output on MinIO, and a benchmark that reaches it
+- Compaction that takes only the files that hold a changed key (FINDINGS 23)
+- The fixes and experiments since 2026-12-29 on MinIO (they ran on the in-memory model)
 - Latency with the checksum format (FINDINGS 11–13: counts are current, latency predates it)
 - Block cache (a warm hit fetches its block every time)
 - Cost per million writes against flush batch size (WAL PUTs per million writes are counted)
