@@ -1,4 +1,4 @@
-"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17, 20, 21).
+"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17, 20, 21, 23).
 
 In-memory model of S3, not MinIO. E2 "before" needs the old commit and is only in
 docs/experiments.json.
@@ -9,6 +9,7 @@ from __future__ import annotations
 from benchmarks.experiments import (
     damaged_data,
     deletes,
+    file_count,
     key_order,
     lost_updates,
     small_files,
@@ -113,3 +114,32 @@ def test_e6_a_key_order_helps_only_the_question_it_starts_with():
         assert by_time["bytes"] < by_customer["bytes"] < full["bytes"] / 2
         for question in (recent, customer):
             assert cell[compaction, "random id", question]["bytes"] >= full["bytes"]
+
+
+def test_e7_too_few_files_cost_the_merge_and_too_many_cost_the_manifest():
+    args = {"rows": 10_000, "file_counts": (1, 10, 1000), "gets": 5, "changed": 20}
+    r = file_count(**args)
+    assert r == file_count(**args)  # reproducible
+    one, ten, many = r["cells"]
+    near = {c["files"]: c["change_neighbouring"] for c in r["cells"]}
+    # Too few: 20 changed rows rewrite everything. Too many: the manifest is most of it.
+    assert near[1]["bytes_written"] > one["sstable_bytes"] > 5 * near[10]["bytes_written"]
+    assert near[1000]["bytes_total"] > 2 * near[10]["bytes_total"]
+    assert near[1000]["manifest_bytes_written"] > 0.9 * near[1000]["bytes_written"]
+    assert max(one["get_bytes_mean"], ten["get_bytes_mean"]) < many["get_bytes_mean"] / 5
+    assert many["get_manifest_bytes_mean"] > 0.9 * many["get_bytes_mean"]
+    # Spread changes: splitting saves nothing. Every file in the range is rewritten,
+    # also the files without a changed row.
+    for c in r["cells"]:
+        assert c["change_spread"]["bytes_written"] > 0.95 * one["sstable_bytes"]
+    assert many["change_spread"]["files_holding_a_changed_row"] == 20
+    assert many["change_spread"]["files_merged"] > 900
+    # One file is always a full compaction and drops the tombstones; a partial one cannot.
+    assert [c["delete_neighbouring"]["tombstones_left"] for c in r["cells"]] == [0, 20, 20]
+    assert r["default_level_limit"] == [
+        {
+            "files": 1000,
+            "compactions_until_nothing_is_due": 3,
+            "files_per_level": {"1": 10, "2": 100, "3": 890},
+        }
+    ]

@@ -1,6 +1,6 @@
 {
   "store": "in-memory model of S3 (tests/crash/faulty_store.py), not MinIO",
-  "src_commit": "93b6671",
+  "src_commit": "46c008a",
   "before_commit": "0380162",
   "e1_lost_updates": {
     "rounds": 100,
@@ -940,6 +940,263 @@
         "live_sstables": 4,
         "requests": 10,
         "bytes": 2495771
+      }
+    ]
+  },
+  "e7_file_count": {
+    "rows": 100000,
+    "key_plus_value_bytes": 11600000,
+    "gets": 20,
+    "changed_rows": 100,
+    "cells": [
+      {
+        "files": 1,
+        "rows_per_file": 100000,
+        "largest_file_bytes": 12813846,
+        "sstable_bytes": 12813846,
+        "manifest_bytes": 621,
+        "get_requests_mean": 5.0,
+        "get_bytes_mean": 306569,
+        "get_manifest_bytes_mean": 621,
+        "change_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 12827779,
+          "bytes_written": 12828531,
+          "manifest_bytes_read": 621,
+          "manifest_bytes_written": 1761,
+          "bytes_total": 25656310,
+          "tombstones_left": 0
+        },
+        "change_spread": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 12827779,
+          "bytes_written": 12828531,
+          "manifest_bytes_read": 621,
+          "manifest_bytes_written": 1761,
+          "bytes_total": 25656310,
+          "tombstones_left": 0
+        },
+        "delete_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 12817587,
+          "bytes_written": 12805525,
+          "manifest_bytes_read": 621,
+          "manifest_bytes_written": 1759,
+          "bytes_total": 25623112,
+          "tombstones_left": 0
+        }
+      },
+      {
+        "files": 10,
+        "rows_per_file": 10000,
+        "largest_file_bytes": 1281486,
+        "sstable_bytes": 12814860,
+        "manifest_bytes": 3148,
+        "get_requests_mean": 4.0,
+        "get_bytes_mean": 40142,
+        "get_manifest_bytes_mean": 3148,
+        "change_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 1297946,
+          "bytes_written": 1301225,
+          "manifest_bytes_read": 3148,
+          "manifest_bytes_written": 6815,
+          "bytes_total": 2599171,
+          "tombstones_left": 0
+        },
+        "change_spread": {
+          "files_holding_a_changed_row": 10,
+          "files_merged": 10,
+          "read_requests": 16,
+          "objects_written": 13,
+          "bytes_read": 12831320,
+          "bytes_written": 12835688,
+          "manifest_bytes_read": 3148,
+          "manifest_bytes_written": 7904,
+          "bytes_total": 25667008,
+          "tombstones_left": 0
+        },
+        "delete_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 1287754,
+          "bytes_written": 1280840,
+          "manifest_bytes_read": 3148,
+          "manifest_bytes_written": 6814,
+          "bytes_total": 2568594,
+          "tombstones_left": 100
+        }
+      },
+      {
+        "files": 100,
+        "rows_per_file": 1000,
+        "largest_file_bytes": 128231,
+        "sstable_bytes": 12823100,
+        "manifest_bytes": 28238,
+        "get_requests_mean": 4.0,
+        "get_bytes_mean": 65232,
+        "get_manifest_bytes_mean": 28238,
+        "change_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 169781,
+          "bytes_written": 198150,
+          "manifest_bytes_read": 28238,
+          "manifest_bytes_written": 56995,
+          "bytes_total": 367931,
+          "tombstones_left": 0
+        },
+        "change_spread": {
+          "files_holding_a_changed_row": 100,
+          "files_merged": 100,
+          "read_requests": 106,
+          "objects_written": 103,
+          "bytes_read": 12864650,
+          "bytes_written": 12904998,
+          "manifest_bytes_read": 28238,
+          "manifest_bytes_written": 68974,
+          "bytes_total": 25769648,
+          "tombstones_left": 0
+        },
+        "delete_neighbouring": {
+          "files_holding_a_changed_row": 1,
+          "files_merged": 1,
+          "read_requests": 7,
+          "objects_written": 4,
+          "bytes_read": 159589,
+          "bytes_written": 177765,
+          "manifest_bytes_read": 28238,
+          "manifest_bytes_written": 56994,
+          "bytes_total": 337354,
+          "tombstones_left": 100
+        }
+      },
+      {
+        "files": 1000,
+        "rows_per_file": 100,
+        "largest_file_bytes": 12924,
+        "sstable_bytes": 12924000,
+        "manifest_bytes": 277338,
+        "get_requests_mean": 4.0,
+        "get_bytes_mean": 294488,
+        "get_manifest_bytes_mean": 277338,
+        "change_neighbouring": {
+          "files_holding_a_changed_row": 2,
+          "files_merged": 2,
+          "read_requests": 8,
+          "objects_written": 5,
+          "bytes_read": 316498,
+          "bytes_written": 594088,
+          "manifest_bytes_read": 277338,
+          "manifest_bytes_written": 555316,
+          "bytes_total": 910586,
+          "tombstones_left": 0
+        },
+        "change_spread": {
+          "files_holding_a_changed_row": 100,
+          "files_merged": 991,
+          "read_requests": 997,
+          "objects_written": 994,
+          "bytes_read": 13098334,
+          "bytes_written": 13495593,
+          "manifest_bytes_read": 277338,
+          "manifest_bytes_written": 674985,
+          "bytes_total": 26593927,
+          "tombstones_left": 0
+        },
+        "delete_neighbouring": {
+          "files_holding_a_changed_row": 2,
+          "files_merged": 2,
+          "read_requests": 8,
+          "objects_written": 4,
+          "bytes_read": 306306,
+          "bytes_written": 573314,
+          "manifest_bytes_read": 277338,
+          "manifest_bytes_written": 555038,
+          "bytes_total": 879620,
+          "tombstones_left": 100
+        }
+      },
+      {
+        "files": 10000,
+        "rows_per_file": 10,
+        "largest_file_bytes": 1374,
+        "sstable_bytes": 13740000,
+        "manifest_bytes": 2750338,
+        "get_requests_mean": 4.0,
+        "get_bytes_mean": 2753063,
+        "get_manifest_bytes_mean": 2750338,
+        "change_neighbouring": {
+          "files_holding_a_changed_row": 10,
+          "files_merged": 10,
+          "read_requests": 16,
+          "objects_written": 13,
+          "bytes_read": 2777390,
+          "bytes_written": 5528948,
+          "manifest_bytes_read": 2750338,
+          "manifest_bytes_written": 5502284,
+          "bytes_total": 8306338,
+          "tombstones_left": 0
+        },
+        "change_spread": {
+          "files_holding_a_changed_row": 100,
+          "files_merged": 9901,
+          "read_requests": 9907,
+          "objects_written": 9904,
+          "bytes_read": 16367624,
+          "bytes_written": 20315993,
+          "manifest_bytes_read": 2750338,
+          "manifest_bytes_written": 6699095,
+          "bytes_total": 36683617,
+          "tombstones_left": 0
+        },
+        "delete_neighbouring": {
+          "files_holding_a_changed_row": 10,
+          "files_merged": 10,
+          "read_requests": 16,
+          "objects_written": 5,
+          "bytes_read": 2767198,
+          "bytes_written": 5505659,
+          "manifest_bytes_read": 2750338,
+          "manifest_bytes_written": 5500083,
+          "bytes_total": 8272857,
+          "tombstones_left": 100
+        }
+      }
+    ],
+    "default_level_limit": [
+      {
+        "files": 100,
+        "compactions_until_nothing_is_due": 2,
+        "files_per_level": {
+          "1": 10,
+          "2": 90
+        }
+      },
+      {
+        "files": 1000,
+        "compactions_until_nothing_is_due": 3,
+        "files_per_level": {
+          "1": 10,
+          "2": 100,
+          "3": 890
+        }
       }
     ]
   },

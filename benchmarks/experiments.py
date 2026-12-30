@@ -1,4 +1,4 @@
-"""Six experiments, in counts and bytes. No latency, no randomness between runs.
+"""Seven experiments, in counts and bytes. No latency, no randomness between runs.
 
     ./.venv/bin/python benchmarks/experiments.py            # writes docs/experiments.json
     ./.venv/bin/python benchmarks/experiments.py --minio    # also repeats one cell on MinIO
@@ -10,6 +10,8 @@ E3 log batch size    WAL objects, bytes, and acknowledged writes lost in a crash
 E4 deletes           what a range scan and the bucket cost after deleting 90% of a range
 E5 small files       the same 10,000 rows, flushed every 10 to 10,000 rows
 E6 key order         the same 20,000 events under three key layouts, asked two questions
+E7 number of files   the same 100,000 rows cut into 1 to 10,000 files: one get, and the
+                     merge after changing 100 neighbouring or 100 spread rows
 
 Everything runs on the in-memory model of S3 from tests/ (tests/crash/faulty_store.py),
 which counts requests and bytes at the store interface. That is a model, not MinIO:
@@ -641,6 +643,165 @@ def key_order(events: int = 20_000, customers: int = 100, per_flush: int = 2_000
     return {"events": events, "customers": customers, "per_flush": per_flush, "cells": cells}
 
 
+# -- E7: number of files ------------------------------------------------------------------
+
+
+def file_count(
+    rows: int = 100_000,
+    file_counts: tuple[int, ...] = (1, 10, 100, 1_000, 10_000),
+    gets: int = 20,
+    changed: int = 100,
+) -> dict:
+    """The same rows in one flush, then one leveled compaction that cuts its output into n
+    files (``compaction_target_file_bytes``). All files stay on level 1: the limit on the
+    files of a level is turned off, so that only the number of files differs.
+
+    For each n: ``gets`` gets of stored keys, each by a new engine. Then, each time from
+    the loaded state and with a new engine: change ``changed`` neighbouring rows, change as
+    many rows spread evenly over the key range, or delete neighbouring rows; flush, merge.
+    Bytes read and written cover the flush and the merge. Written means new SSTables and
+    manifests; the pointer (two swaps of about 100 bytes) is left out.
+
+    ``default_level_limit`` repeats the load with the default limit (leveled_fanout=10)."""
+    from tests.recording_store import RecordingStore, engine_store
+
+    from s3lsm import Engine, EngineConfig
+    from s3lsm.record import TOMBSTONE
+    from s3lsm.sstable import SSTableReader, entry_size
+
+    rng = random.Random(8)
+    data = [(key(i), rng.randbytes(VALUE_BYTES)) for i in range(rows)]
+    entry_bytes = sum(entry_size(k.encode(), v) for k, v in data)
+    sample = random.Random(9).sample(range(rows), gets)
+    first = rows // 2 + changed // 2  # not the first row of a file
+    near = range(first, first + changed)
+    spread = range(rows // changed // 2, rows, rows // changed)
+
+    def config(files: int, **options) -> EngineConfig:
+        return EngineConfig(
+            bucket="mem",
+            prefix="e7",
+            memtable_flush_threshold_bytes=NO_AUTO_FLUSH,
+            compaction_strategy="leveled",
+            leveled_l0_max=1,
+            compaction_target_file_bytes=entry_bytes // files,
+            **options,
+        )
+
+    def load(cfg: EngineConfig) -> tuple[RecordingStore, int]:
+        store = RecordingStore()
+        with engine_store(store):
+            engine = Engine.open(cfg)
+            for k, v in data:
+                engine.put(k, v)
+            engine.flush()
+            jobs = 0
+            while engine.maybe_compact() is not None:
+                jobs += 1
+        return store, jobs
+
+    def change(cfg: EngineConfig, loaded: RecordingStore, touched: range, delete: bool) -> dict:
+        store = RecordingStore()
+        store.objects.update(loaded.objects)
+        new = random.Random(10)
+        with engine_store(store):
+            engine = Engine.open(cfg)
+            tables = engine.current_manifest().sstables
+            keys = [key(i).encode() for i in touched]
+            holding = sum(any(s.min_key <= k <= s.max_key for k in keys) for s in tables)
+            engine = Engine.open(cfg)
+            store.reads.clear()
+            values = {}
+            for i in touched:
+                if delete:
+                    engine.delete(key(i))
+                else:
+                    values[i] = new.randbytes(VALUE_BYTES)
+                    engine.put(key(i), values[i])
+            engine.flush()
+            stats = engine.maybe_compact()
+            assert engine.maybe_compact() is None
+            reads = list(store.reads)
+            written = {
+                k: len(b) for k, (b, _) in store.objects.items() if k not in loaded.objects
+            }
+            reader = Engine.open(cfg)
+            live = dict(reader.scan())
+            assert len(live) == rows - (changed if delete else 0)
+            assert all(live.get(key(i).encode()) == values.get(i) for i in touched)
+            tombstones = sum(
+                v is TOMBSTONE
+                for s in reader.current_manifest().sstables
+                for _, v in SSTableReader(store.objects[s.key][0]).items()
+            )
+        manifest_read = sum(n for k, n in reads if "/manifest/" in k)
+        manifest_written = sum(n for k, n in written.items() if "/manifest/" in k)
+        return {
+            "files_holding_a_changed_row": holding,
+            "files_merged": stats.inputs_read - 1,  # without the flushed file
+            "read_requests": len(reads),
+            "objects_written": len(written),
+            "bytes_read": sum(n for _, n in reads),
+            "bytes_written": sum(written.values()),
+            "manifest_bytes_read": manifest_read,
+            "manifest_bytes_written": manifest_written,
+            "bytes_total": sum(n for _, n in reads) + sum(written.values()),
+            "tombstones_left": tombstones,
+        }
+
+    cells = []
+    for files in file_counts:
+        cfg = config(files, leveled_fanout=10**9)
+        loaded, _ = load(cfg)
+        with engine_store(loaded):
+            manifest = Engine.open(cfg).current_manifest()
+            assert len(manifest.sstables) == files
+            per_get = []
+            for i in sample:
+                loaded.reads.clear()
+                assert Engine.open(cfg).get(key(i)) == data[i][1]
+                per_get.append(list(loaded.reads))
+        cells.append(
+            {
+                "files": files,
+                "rows_per_file": rows // files,
+                "largest_file_bytes": max(s.size_bytes for s in manifest.sstables),
+                "sstable_bytes": sum(s.size_bytes for s in manifest.sstables),
+                "manifest_bytes": len(manifest.to_json()),
+                "get_requests_mean": round(sum(map(len, per_get)) / gets, 2),
+                "get_bytes_mean": round(sum(n for g in per_get for _, n in g) / gets),
+                "get_manifest_bytes_mean": round(
+                    sum(n for g in per_get for k, n in g if "/manifest/" in k) / gets
+                ),
+                "change_neighbouring": change(cfg, loaded, near, delete=False),
+                "change_spread": change(cfg, loaded, spread, delete=False),
+                "delete_neighbouring": change(cfg, loaded, near, delete=True),
+            }
+        )
+    limits = []
+    for files in [n for n in file_counts if 10 < n <= 1_000]:
+        cfg = config(files)
+        store, jobs = load(cfg)
+        with engine_store(store):
+            levels = Counter(s.level for s in Engine.open(cfg).current_manifest().sstables)
+        limits.append(
+            {
+                "files": files,
+                "compactions_until_nothing_is_due": jobs,
+                "files_per_level": {str(n): levels[n] for n in sorted(levels)},
+            }
+        )
+    payload = sum(len(k) + len(v) for k, v in data)
+    return {
+        "rows": rows,
+        "key_plus_value_bytes": payload,
+        "gets": gets,
+        "changed_rows": changed,
+        "cells": cells,
+        "default_level_limit": limits,
+    }
+
+
 # -- driver ----------------------------------------------------------------------------
 
 
@@ -702,6 +863,8 @@ def main() -> None:
     report["e5_small_files"] = small_files()
     print("E6 key order ...", flush=True)
     report["e6_key_order"] = key_order()
+    print("E7 number of files ...", flush=True)
+    report["e7_file_count"] = file_count()
     if args.minio:
         print("E3 cell on MinIO ...", flush=True)
         report["e3_minio_cross_check"] = wal_cell_on_minio()
