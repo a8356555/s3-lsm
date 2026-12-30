@@ -11,6 +11,7 @@ import pytest
 
 from s3lsm import wal
 from s3lsm.engine import Engine
+from s3lsm.errors import CommitOutcomeUnknown, VersionConflict
 from tests.flaky_store import BASE, _open
 
 WAL = replace(BASE, durability="batched_wal")
@@ -97,6 +98,46 @@ def test_request_that_never_arrived_is_committed_by_the_retry(store):
     fresh = _open()
     assert fresh.get("k") == b"from A"
     assert fresh.get("j") == b"from B"
+
+
+def test_swap_that_arrives_during_the_retry_commits_the_data_once(store):
+    a, _ = _two_writers(store)
+    a.put("k", "from A")
+    store.delay_swap = 1
+    with pytest.raises(TimeoutError):
+        a.flush()
+    store.arrive_before_next_swap = True  # after the retry looked, before its own swap
+    a.flush()
+    assert _live_tables() == 2
+    assert _open().get("k") == b"from A"
+
+
+def test_swap_that_arrives_after_the_retry_changes_nothing(store):
+    a, b = _two_writers(store)
+    a.put("k", "from A")
+    store.delay_swap = 1
+    with pytest.raises(TimeoutError):
+        a.flush()
+    a.flush()
+    b.put("k", "from B, newer")
+    b.flush()
+    assert store.arrive() == 0
+    assert _open().get("k") == b"from B, newer"
+    assert _live_tables() == 3
+
+
+def test_transaction_reported_as_not_committed_stays_so_when_its_swap_arrives(store):
+    a, b = _two_writers(store)
+    store.delay_swap = 1
+    with pytest.raises(CommitOutcomeUnknown):
+        with a.transaction() as tx:
+            tx.put("k", tx.get("k").decode() + " and A")
+    b.put("k", "from B")
+    b.flush()
+    with pytest.raises(VersionConflict):
+        a.flush()
+    assert store.arrive() == 0
+    assert _open().get("k") == b"from B"
 
 
 def test_lost_reply_on_the_very_first_commit(store):

@@ -1180,6 +1180,54 @@ test fails.
 **Not shown:** engines in separate processes or on separate machines, latency, other timings
 than these.
 
+### Finding 25 — in a small model no order of steps breaks a commit, and the model found a check without a test
+
+The crash scan (Finding 9) runs one writer. Several engines at once were tested in a few fixed
+orders, in random runs and with threads. That leaves most orders untested. [`spec/Commit.tla`](../spec/Commit.tla)
+describes the commit steps in TLA+, a language for designs, and its checker TLC tries every order.
+
+The model has two writers and two engines that merge, on one key. Writers put, delete, restore an
+older version or run a transaction. A pointer swap can arrive late, arrive after its engine gave
+up, never arrive, or lose its answer. An engine that stops for ever at any step is a crash. After
+every step four rules must hold: a read returns the latest write; no batch commits twice; no
+transaction replaces a value it had not read; a caller who is told "committed" or "not committed"
+is told the truth, also about swaps that arrive later.
+
+`python spec/check.py` (2026-12-30, TLC 1.8.0):
+
+| Limits: writes / merges / timeouts | Distinct states | Rules broken |
+|---|---|---|
+| 2 / 2 / 1 | 456,244 | 0 |
+| 3 / 1 / 1 | 1,255,654 | 0 |
+| 3 / 2 / 0 | 2,457,672 | 0 |
+
+To see that the model can fail, the script takes out one check at a time. Each time a rule breaks.
+The same check was then taken out of the Python code, in a copy. For the first row all 393 tests
+that need no MinIO ran, for the others six test files without their random runs:
+
+| Check taken out | Rule that breaks in the model | Tests of the Python code |
+|---|---|---|
+| the inputs of a merge are still live | a read returns the latest write | **none failed**; the new test does |
+| no file came back that the merge did not know | a read returns the latest write | 1 fails |
+| look for an earlier swap of the same batch first | no batch commits twice | 9 fail |
+| a transaction is still at its start version | no value replaced unread | 10 fail |
+| the level counts before `created_seq` | a read returns the latest write | 4 fail |
+| the S3 client does not send a swap again on its own | no batch commits twice | 3 fail |
+
+**The first row is the useful one.** The check on the inputs was in the code, but no test needed it:
+in the existing test the other merge leaves a file behind, and the check of the second row
+notices that file. If the other merge drops everything it leaves no file. Then only the first
+check stops the late merge from bringing a deleted key back. The steps came from TLC; they are now
+`test_late_compaction_is_dropped_when_the_other_one_left_no_file_at_all`.
+
+Three tests in `tests/test_unknown_commit.py` are also new. They make a swap arrive during or after
+the retry. The code already handled that.
+
+**What it does not say.** It is a model of the design, written by hand, not the Python code; the two can drift
+apart. "No rule broken" holds for these limits, not for more writes. A run with all three limits
+at their highest (3 / 2 / 1) was stopped before it finished; no rule had broken until then. The log, garbage
+collection, branches, more than one key and split output are not in the model. CI does not run it.
+
 ## Limitations
 
 What was **not** done, in one place:

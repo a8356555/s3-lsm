@@ -38,6 +38,11 @@ swapping a small pointer file, on the condition that nobody else changed it firs
   it never put a file below level 1
   ([Finding 19](docs/FINDINGS.md#finding-19--leveled-compaction-returned-old-values-and-the-crash-scan-reported-0-violations)).
   Both are fixed and now scanned.
+- **In a small model, no order of steps breaks a commit.** A TLA+ model with two writers and
+  two merging engines, where requests can arrive late or lose their answer, went through 4.2
+  million states and broke no rule. Taking out any of six checks breaks one. The model also
+  found a check in the code that no test covered; now one does. It checks the design, not the
+  Python code ([Finding 25](docs/FINDINGS.md#finding-25--in-a-small-model-no-order-of-steps-breaks-a-commit-and-the-model-found-a-check-without-a-test)).
 - **Every writer's data commits; for the same key the last commit wins.** One pointer
   swap wins at a time: 8 writers raced, and exactly one won in 30 of 30 rounds. The
   others retry on top of the winner, so all of them commit. Two writers that update
@@ -74,7 +79,8 @@ on a busy shared machine and is only in FINDINGS:
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 410 tests; 21 of them need MinIO
+./.venv/bin/pytest -q                       # 414 tests; 21 of them need MinIO
+python spec/check.py                        # the TLA+ model, 1 to 5 minutes; needs Java or Docker
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, 15 minutes or more
 ./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, 23, 24, in memory, 1 to 3 minutes

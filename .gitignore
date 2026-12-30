@@ -22,3 +22,6 @@ minio-data/
 # Spike / benchmark raw outputs are committed deliberately under docs/,
 # but scratch CSV/JSON produced ad-hoc live here and are ignored.
 scratch/
+
+# tla2tools.jar and TLC output (spec/check.py)
+spec/.cache/

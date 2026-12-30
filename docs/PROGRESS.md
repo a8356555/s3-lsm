@@ -40,8 +40,10 @@ S3 conditional writes and measure what that costs.
   writes with one pointer swap, if the branch did not move (ADR-0006); the crash scan covers
   it (1,202 crashes, 1,202 lost replies over 13 workloads); experiment E8 measures wrong sums
   without it and rejected commits with 1 to 8 writers (FINDINGS 24).
-- **Tests:** 410 collected. 389 run without Docker; 21 need MinIO. All 410 passed with
-  MinIO running on 2026-12-30.
+- **TLA+ model of the commit steps** (2026-12-30): `spec/Commit.tla`, run with
+  `python spec/check.py`; not in CI (FINDINGS 25).
+- **Tests:** 414 collected. 393 run without Docker; 21 need MinIO. 410 of them passed with
+  MinIO running on 2026-12-30; the 4 added after that need no MinIO.
   CI runs lint and the full suite.
 
 ## Decisions

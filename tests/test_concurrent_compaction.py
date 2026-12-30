@@ -50,6 +50,29 @@ def test_late_compaction_does_not_bring_back_a_deleted_key(monkeypatch):
     assert len(reader._manifests.load_current()[0].sstables) == 1
 
 
+def test_late_compaction_is_dropped_when_the_other_one_left_no_file_at_all(monkeypatch):
+    """Found with the TLA+ model (spec/): without a surviving key the other compaction
+    writes no file, so only the check on the inputs can notice it."""
+    store = RecordingStore()
+    slow, fast = _engine(store), _engine(store)
+    for value in ("v1", "v2"):
+        slow.put("k", value)
+        slow.flush()
+
+    def delete_and_compact():
+        fast.delete("k")
+        fast.flush()
+        assert fast.maybe_compact().entries_out == 0
+
+    _run_during_merge(monkeypatch, delete_and_compact)
+
+    late = slow.maybe_compact()
+    reader = _engine(store)
+    assert reader.get("k") is None
+    assert late is None
+    assert reader._manifests.load_current()[0].sstables == ()
+
+
 def test_compaction_still_commits_when_only_a_flush_got_in_between(monkeypatch):
     store = RecordingStore()
     slow, fast = _engine(store), _engine(store)
