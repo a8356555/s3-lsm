@@ -1,4 +1,4 @@
-"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17, 20, 21, 23).
+"""The key facts of benchmarks/experiments.py, at a smaller size (FINDINGS 14-17, 20, 21, 23, 24).
 
 In-memory model of S3, not MinIO. E2 "before" needs the old commit and is only in
 docs/experiments.json.
@@ -13,6 +13,7 @@ from benchmarks.experiments import (
     key_order,
     lost_updates,
     small_files,
+    transactions,
     wal_batches,
 )
 
@@ -143,3 +144,32 @@ def test_e7_too_few_files_cost_the_merge_and_too_many_cost_the_manifest():
             "files_per_level": {"1": 10, "2": 100, "3": 890},
         }
     ]
+
+
+def test_e8_transactions_keep_the_sum_and_pay_for_other_writers():
+    args = {"transfers": 40, "writer_counts": (1, 4)}
+    r = transactions(**args)
+    assert r == transactions(**args)  # reproducible
+    sums = {(c["how"], c["writers"]): c for c in r["sums"]}
+    for writers in (1, 2):
+        tx = sums["transaction", writers]
+        assert tx["sums_by_scan_wrong"] == tx["sums_by_gets_wrong"] == 0
+        assert tx["final_sum"] == tx["right_sum"]
+        assert sums["small memtable", writers]["sums_by_scan_wrong"] > 0
+        assert sums["flush", writers]["sums_by_gets_wrong"] > 0
+    # One writer, one flush per transfer: a scan is always right. Two writers lose updates.
+    assert sums["flush", 1]["sums_by_scan_wrong"] == 0
+    assert sums["flush", 1]["final_sum"] == sums["flush", 1]["right_sum"]
+    assert sums["flush", 2]["final_sum"] != sums["flush", 2]["right_sum"]
+
+    cost = {(c["how"], c["writers"], c["compactor"]): c for c in r["writers"]}
+    for c in r["writers"]:
+        assert c["committed"] == 40 and c["orphan_sstables"] == c["rejected"]
+    alone, four = cost["transaction", 1, False], cost["transaction", 4, False]
+    assert alone["rejected"] == cost["flush", 4, False]["rejected"] == 0
+    # Nobody shares an account, yet more attempts are rejected than committed.
+    assert four["rejected"] > four["committed"]
+    asked = "requests_per_committed_transfer"
+    assert four[asked] > 2 * alone[asked]
+    # A compaction changes no data and still rejects an open transaction.
+    assert cost["transaction", 1, True]["rejected"] > 0

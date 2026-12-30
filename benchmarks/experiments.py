@@ -1,4 +1,4 @@
-"""Seven experiments, in counts and bytes. No latency, no randomness between runs.
+"""Eight experiments, in counts and bytes. No latency, no randomness between runs.
 
     ./.venv/bin/python benchmarks/experiments.py            # writes docs/experiments.json
     ./.venv/bin/python benchmarks/experiments.py --minio    # also repeats one cell on MinIO
@@ -12,6 +12,8 @@ E5 small files       the same 10,000 rows, flushed every 10 to 10,000 rows
 E6 key order         the same 20,000 events under three key layouts, asked two questions
 E7 number of files   the same 100,000 rows cut into 1 to 10,000 files: one get, and the
                      merge after changing 100 neighbouring or 100 spread rows
+E8 transactions      transfers between accounts and a reader that adds up all accounts;
+                     then what 1 to 8 writers on separate accounts pay for the check
 
 Everything runs on the in-memory model of S3 from tests/ (tests/crash/faulty_store.py),
 which counts requests and bytes at the store interface. That is a model, not MinIO:
@@ -802,6 +804,188 @@ def file_count(
     }
 
 
+# -- E8: transactions -------------------------------------------------------------------
+
+
+def transactions(
+    transfers: int = 200, accounts: int = 10, writer_counts: tuple[int, ...] = (1, 2, 4, 8)
+) -> dict:
+    """Two parts, both with engines that take turns, one step at a time.
+
+    ``sums``: one or two writers move random amounts between the same accounts, in turn.
+    After every step a reader adds up all accounts with one scan. A second reader gets one
+    account per step and adds them up at the end of a round. The right sum never changes.
+
+    ``writers``: each writer moves money between two accounts of its own, so nobody can
+    disturb anybody. Which writer does its next step is random (fixed seed)."""
+    from tests.crash.faulty_store import FaultyStore, InMemoryStore
+    from tests.recording_store import engine_store
+
+    from s3lsm import Engine, EngineConfig, VersionConflict
+
+    base = EngineConfig(bucket="mem", prefix="e8", memtable_flush_threshold_bytes=NO_AUTO_FLUSH)
+    small = EngineConfig(bucket="mem", prefix="e8", memtable_flush_threshold_bytes=64)
+    names = [f"acct{i:02d}" for i in range(accounts)]
+    right = 100 * accounts
+
+    def fill(keys: list[str]) -> None:
+        e = Engine.open(base)
+        for k in keys:
+            e.put(k, "100")
+        e.flush()
+
+    def transfer(engine, how: str, src: str, dst: str, amount: int, count: Counter):
+        """One transfer; yields between its steps. A rejected transaction starts again."""
+        if how != "transaction":
+            a = int(engine.get(src))
+            yield
+            b = int(engine.get(dst))
+            yield
+            engine.put(src, str(a - amount))
+            yield
+            engine.put(dst, str(b + amount))
+            if how == "flush":
+                yield
+                engine.flush()
+            count["committed"] += 1
+            return
+        while True:
+            try:
+                with engine.transaction() as tx:
+                    a = int(tx.get(src))
+                    yield
+                    b = int(tx.get(dst))
+                    yield
+                    tx.put(src, str(a - amount))
+                    yield
+                    tx.put(dst, str(b + amount))
+                    yield
+                count["committed"] += 1
+                return
+            except VersionConflict:
+                count["rejected"] += 1
+                yield
+
+    def get_rounds(how: str, count: Counter):
+        """The reader with one get per step; a transaction without writes if ``how`` is one."""
+        engine = Engine.open(base)
+        while True:
+            if how == "transaction":
+                with engine.transaction() as tx:
+                    total = 0
+                    for k in names:
+                        total += int(tx.get(k))
+                        yield
+            else:
+                total = 0
+                for k in names:
+                    total += int(engine.get(k))
+                    yield
+            count["get_sums"] += 1
+            count["get_sums_wrong"] += total != right
+
+    def sums(how: str, writers: int) -> dict:
+        cfg = small if how == "small memtable" else base
+        rng = random.Random(8)
+        jobs = [(*rng.sample(names, 2), rng.randint(1, 50)) for _ in range(transfers)]
+        count: Counter[str] = Counter()
+
+        def work(engine, mine: list):
+            for src, dst, amount in mine:
+                yield from transfer(engine, how, src, dst, amount, count)
+                yield
+
+        with engine_store(InMemoryStore()):
+            fill(names)
+            engines = [Engine.open(cfg) for _ in range(writers)]
+            running = [work(e, jobs[i::writers]) for i, e in enumerate(engines)]
+            scanner, getter = Engine.open(base), get_rounds(how, count)
+            while running:
+                for w in list(running):
+                    try:
+                        next(w)
+                    except StopIteration:
+                        running.remove(w)
+                    count["scans"] += 1
+                    count["scans_wrong"] += sum(int(v) for _, v in scanner.scan()) != right
+                    next(getter)
+            getter.close()
+            for e in engines:
+                e.flush()
+            final = sum(int(v) for _, v in Engine.open(base).scan())
+        return {
+            "how": how,
+            "writers": writers,
+            "transfers": count["committed"],
+            "rejected": count["rejected"],
+            "sums_by_scan": count["scans"],
+            "sums_by_scan_wrong": count["scans_wrong"],
+            "sums_by_gets": count["get_sums"],
+            "sums_by_gets_wrong": count["get_sums_wrong"],
+            "final_sum": final,
+            "right_sum": right,
+        }
+
+    def separate(how: str, writers: int, compactor: bool = False) -> dict:
+        rng = random.Random(9)
+        backing = InMemoryStore()
+        store = FaultyStore(backing)  # no faults; used for its request counter
+        count: Counter[str] = Counter()
+        compactor_requests = 0
+
+        def work(i: int):
+            engine = Engine.open(base)
+            while True:
+                yield from transfer(engine, how, f"w{i}-a", f"w{i}-b", 1, count)
+                count[f"writer {i}"] += 1
+
+        with engine_store(store):
+            fill([f"w{i}-{x}" for i in range(writers) for x in "ab"])
+            running = [work(i) for i in range(writers)]
+            housekeeper = Engine.open(base)
+            store.op_count = 0
+            while count["committed"] < transfers:
+                next(rng.choice(running))
+                if compactor:
+                    before = store.op_count
+                    count["compactions"] += housekeeper.maybe_compact() is not None
+                    compactor_requests += store.op_count - before
+            requests = store.op_count - compactor_requests
+            for w in running:
+                w.close()
+            fresh = Engine.open(base)
+            assert sum(int(v) for _, v in fresh.scan()) == 200 * writers
+            manifest = fresh.current_manifest()
+        listed = {s.key for s in manifest.sstables} | {o.key for o in manifest.obsolete}
+        tables = [k for k in backing.objects if "/sstable/" in k]
+        per_writer = [count[f"writer {i}"] for i in range(writers)]
+        return {
+            "how": how,
+            "writers": writers,
+            "compactor": compactor,
+            "committed": count["committed"],
+            "rejected": count["rejected"],
+            "requests_per_committed_transfer": round(requests / count["committed"], 2),
+            "orphan_sstables": len([k for k in tables if k not in listed]),
+            "compactions": count["compactions"],
+            "fewest_and_most_per_writer": [min(per_writer), max(per_writer)],
+        }
+
+    return {
+        "transfers": transfers,
+        "accounts": accounts,
+        "sums": [
+            sums(how, writers)
+            for writers in (1, 2)
+            for how in ("small memtable", "flush", "transaction")
+        ],
+        "writers": [
+            separate(how, writers) for how in ("flush", "transaction") for writers in writer_counts
+        ]
+        + [separate("transaction", 1, compactor=True)],
+    }
+
+
 # -- driver ----------------------------------------------------------------------------
 
 
@@ -865,6 +1049,8 @@ def main() -> None:
     report["e6_key_order"] = key_order()
     print("E7 number of files ...", flush=True)
     report["e7_file_count"] = file_count()
+    print("E8 transactions ...", flush=True)
+    report["e8_transactions"] = transactions()
     if args.minio:
         print("E3 cell on MinIO ...", flush=True)
         report["e3_minio_cross_check"] = wal_cell_on_minio()
