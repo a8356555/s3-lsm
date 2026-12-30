@@ -13,6 +13,8 @@
   commit retry limit with random waits, tiered vs leveled on local MinIO
   (FINDINGS 11–13).
 
+- **Transactions** (2026-12-30): several reads and writes with one commit, checked per branch,
+  and what the check costs with 1 to 8 writers (FINDINGS 24).
 - **Split output** (2026-12-30): leveled compaction can cut its output into files of a target
   size, and the cost of 1 to 10,000 files is measured (FINDINGS 23).
 - **Order of files, format check, two more experiments** (2026-12-29): leveled compaction
@@ -36,9 +38,11 @@
 - Cleanup of orphan objects
 - Cleanup of old manifests (98.8% of the bucket with a flush every 10 rows, FINDINGS 20)
 - A call for a full compaction, so that tombstones can be dropped on request
-- Conflict detection per key (the version check is per branch)
+- Conflict detection per key (the version check is per branch, also for transactions)
+- Transactions that a compaction or GC does not reject (needs a new field in the manifest)
+- Transactions with engines that run at the same time, and their latency
 - Checksums for manifests, pointers and WAL objects; repair of a damaged SSTable
-- A commit with a lost reply across a process restart
+- A commit with a lost reply across a process restart, also for transactions
 - Crash scan with two branches, a clock, and damaged bytes
 - Comparison with the earlier local-disk LSM tree
 
@@ -50,3 +54,4 @@ See [FINDINGS, Limitations](FINDINGS.md#limitations).
 - ADR-0003 (delayed GC), ADR-0004 (batched WAL, off by default) and ADR-0005
   (branching): accepted as implemented, 2026-12-27. ADR-0003, 0004 and 0005 updated
   2026-12-29 for the GC grace, restore and WAL changes.
+- ADR-0006 (transactions, checked per branch): accepted as implemented, 2026-12-30.

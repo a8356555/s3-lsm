@@ -1,7 +1,7 @@
 # PROGRESS — s3-lsm
 
-> Updated: 2026-12-30, branch `feat/split-output` (not merged), on top of `main`
-> at `ffd41c7`
+> Updated: 2026-12-30, branch `feat/transaction` (not merged), on top of `main`
+> at `a30bcc7`
 
 ## Goal
 
@@ -36,7 +36,11 @@ S3 conditional writes and measure what that costs.
   output of a leveled compaction into several files, off by default; the crash scan covers
   it (1,048 crashes, 1,048 lost replies over 12 workloads); experiment E7 measures 1 to
   10,000 files for the same rows (FINDINGS 23).
-- **Tests:** 371 collected. 352 run without Docker; 19 need MinIO. All 371 passed with
+- **Transactions** (2026-12-30): `engine.transaction()` reads one version and commits all its
+  writes with one pointer swap, if the branch did not move (ADR-0006); the crash scan covers
+  it (1,202 crashes, 1,202 lost replies over 13 workloads); experiment E8 measures wrong sums
+  without it and rejected commits with 1 to 8 writers (FINDINGS 24).
+- **Tests:** 409 collected. 389 run without Docker; 20 need MinIO. All 409 passed with
   MinIO running on 2026-12-30.
   CI runs lint and the full suite.
 
@@ -45,6 +49,7 @@ S3 conditional writes and measure what that costs.
 - Accepted (2026-07-11): ADR-0001 row-block SSTables, ADR-0002 manifest commit.
 - Accepted as implemented (2026-12-27): ADR-0003 delayed GC, ADR-0004 batched WAL
   (off by default), ADR-0005 branching and GC.
+- Accepted as implemented (2026-12-30): ADR-0006 transactions with a version check per branch.
 - The rationale in the ADRs and the interpretations in FINDINGS.md are design notes
   derived from the code, tests and measurements in this repo.
 
@@ -54,7 +59,8 @@ Real-S3 measurements, a measured bill, a block cache, orphan cleanup, and a MinI
 of the work since 2026-12-29. The latency in FINDINGS 11–13 is from before the checksum format.
 Old manifests are never deleted. Leveled compaction below level 1 and split output never ran
 on MinIO. A compaction still rewrites every file in its key range, also files without a
-changed key, and nothing picks a target file size.
+changed key, and nothing picks a target file size. A transaction is rejected by any commit to
+its branch, also by a compaction, and was never tested with engines that run at the same time.
 Full list:
 [FINDINGS, Limitations](FINDINGS.md#limitations).
 

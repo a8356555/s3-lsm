@@ -99,4 +99,7 @@ operations** (no time limit), off by default.
 - **Failed writes** (FINDINGS, Finding 18): a `put` whose WAL write fails is removed
   from the batch before the error is raised. If the write reached the store although
   the caller got an error, replay still returns it.
+- **Transactions** (ADR-0006) do not write to the log. One that writes empties the log
+  before its commit, so that a `put` that failed but reached the log cannot be replayed
+  over the committed values.
 - **When to change.** See the reversal conditions above.

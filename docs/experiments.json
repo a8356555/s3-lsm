@@ -1,6 +1,6 @@
 {
   "store": "in-memory model of S3 (tests/crash/faulty_store.py), not MinIO",
-  "src_commit": "46c008a",
+  "src_commit": "dbd7483",
   "before_commit": "0380162",
   "e1_lost_updates": {
     "rounds": 100,
@@ -1197,6 +1197,212 @@
           "2": 100,
           "3": 890
         }
+      }
+    ]
+  },
+  "e8_transactions": {
+    "transfers": 200,
+    "accounts": 10,
+    "sums": [
+      {
+        "how": "small memtable",
+        "writers": 1,
+        "transfers": 200,
+        "rejected": 0,
+        "sums_by_scan": 801,
+        "sums_by_scan_wrong": 129,
+        "sums_by_gets": 80,
+        "sums_by_gets_wrong": 33,
+        "final_sum": 1000,
+        "right_sum": 1000
+      },
+      {
+        "how": "flush",
+        "writers": 1,
+        "transfers": 200,
+        "rejected": 0,
+        "sums_by_scan": 1001,
+        "sums_by_scan_wrong": 0,
+        "sums_by_gets": 100,
+        "sums_by_gets_wrong": 61,
+        "final_sum": 1000,
+        "right_sum": 1000
+      },
+      {
+        "how": "transaction",
+        "writers": 1,
+        "transfers": 200,
+        "rejected": 0,
+        "sums_by_scan": 1001,
+        "sums_by_scan_wrong": 0,
+        "sums_by_gets": 100,
+        "sums_by_gets_wrong": 0,
+        "final_sum": 1000,
+        "right_sum": 1000
+      },
+      {
+        "how": "small memtable",
+        "writers": 2,
+        "transfers": 200,
+        "rejected": 0,
+        "sums_by_scan": 802,
+        "sums_by_scan_wrong": 749,
+        "sums_by_gets": 80,
+        "sums_by_gets_wrong": 75,
+        "final_sum": 1340,
+        "right_sum": 1000
+      },
+      {
+        "how": "flush",
+        "writers": 2,
+        "transfers": 200,
+        "rejected": 0,
+        "sums_by_scan": 1002,
+        "sums_by_scan_wrong": 993,
+        "sums_by_gets": 100,
+        "sums_by_gets_wrong": 99,
+        "final_sum": 1266,
+        "right_sum": 1000
+      },
+      {
+        "how": "transaction",
+        "writers": 2,
+        "transfers": 200,
+        "rejected": 100,
+        "sums_by_scan": 1502,
+        "sums_by_scan_wrong": 0,
+        "sums_by_gets": 150,
+        "sums_by_gets_wrong": 0,
+        "final_sum": 1000,
+        "right_sum": 1000
+      }
+    ],
+    "writers": [
+      {
+        "how": "flush",
+        "writers": 1,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 0,
+        "requests_per_committed_transfer": 9.03,
+        "orphan_sstables": 0,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          200,
+          200
+        ]
+      },
+      {
+        "how": "flush",
+        "writers": 2,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 0,
+        "requests_per_committed_transfer": 9.89,
+        "orphan_sstables": 0,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          94,
+          106
+        ]
+      },
+      {
+        "how": "flush",
+        "writers": 4,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 0,
+        "requests_per_committed_transfer": 10.44,
+        "orphan_sstables": 0,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          46,
+          57
+        ]
+      },
+      {
+        "how": "flush",
+        "writers": 8,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 0,
+        "requests_per_committed_transfer": 10.84,
+        "orphan_sstables": 0,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          22,
+          29
+        ]
+      },
+      {
+        "how": "transaction",
+        "writers": 1,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 0,
+        "requests_per_committed_transfer": 8.03,
+        "orphan_sstables": 0,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          200,
+          200
+        ]
+      },
+      {
+        "how": "transaction",
+        "writers": 2,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 123,
+        "requests_per_committed_transfer": 11.84,
+        "orphan_sstables": 123,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          78,
+          122
+        ]
+      },
+      {
+        "how": "transaction",
+        "writers": 4,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 352,
+        "requests_per_committed_transfer": 19.09,
+        "orphan_sstables": 352,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          36,
+          64
+        ]
+      },
+      {
+        "how": "transaction",
+        "writers": 8,
+        "compactor": false,
+        "committed": 200,
+        "rejected": 755,
+        "requests_per_committed_transfer": 31.9,
+        "orphan_sstables": 755,
+        "compactions": 0,
+        "fewest_and_most_per_writer": [
+          17,
+          37
+        ]
+      },
+      {
+        "how": "transaction",
+        "writers": 1,
+        "compactor": true,
+        "committed": 200,
+        "rejected": 50,
+        "requests_per_committed_transfer": 9.78,
+        "orphan_sstables": 50,
+        "compactions": 65,
+        "fewest_and_most_per_writer": [
+          200,
+          200
+        ]
       }
     ]
   },

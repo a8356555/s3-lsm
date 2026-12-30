@@ -5,7 +5,7 @@
 > the measurements in this repo. Each one names the file it rests on.
 >
 > Findings 1–4 and 11–13 were measured on **local MinIO**. The crash scan (9–10), the
-> branching results (A2) and Findings 14–23 use an in-memory model of S3; one cell of
+> branching results (A2) and Findings 14–24 use an in-memory model of S3; one cell of
 > Finding 16 was repeated on MinIO. Nothing here was measured on real S3; see
 > [Limitations](#limitations).
 
@@ -31,6 +31,7 @@ one list, and the branching results have their own numbers, F-A2-1 to F-A2-4.
 | 21 | [Key order](#finding-21--a-key-order-helps-only-the-question-it-starts-with) | model |
 | 22 | [Newer file formats](#finding-22--a-manifest-from-a-newer-format-was-read-and-rewritten) | model |
 | 23 | [Number of files](#finding-23--too-few-files-make-a-small-change-expensive-too-many-make-the-file-list-expensive) | model |
+| 24 | [Transactions](#finding-24--a-transaction-keeps-the-sum-right-and-writers-on-separate-keys-still-reject-each-other) | model |
 
 ---
 
@@ -248,7 +249,21 @@ rules, both strategies of the log.
 | Crashes, one before every storage operation | 109 | 142 | 251 | 0 |
 | Lost replies, one at every storage operation | 109 | 142 | 251 | 0 |
 
-The total is now **1,048 crashes and 1,048 lost replies** over 12 workloads: 11 scripts, of
+With it the total was 1,048 crashes and 1,048 lost replies over 12 workloads.
+
+**Fifth addition, 2026-12-30: a workload with transactions** (Finding 24). 4 transfers between
+two accounts, two of them right after writes that were still in the MemTable, with a
+compaction, a delete and a GC in between. All seven rules, with and without the log. After a
+lost reply the caller first runs the transfer again at once, which must be refused if the
+outcome is unknown, and then follows the error message. Meanwhile the other writer changes
+both accounts. A transfer that is applied twice gives other balances than the model.
+
+| | none | wal | total | Violations |
+|---|---|---|---|---|
+| Crashes, one before every storage operation | 67 | 87 | 154 | 0 |
+| Lost replies, one at every storage operation | 67 | 87 | 154 | 0 |
+
+The total is now **1,202 crashes and 1,202 lost replies** over 13 workloads: 12 scripts, of
 which the leveled one runs twice, with one output file per compaction and with several.
 
 Scope limit: the scan runs on an in-memory model (`tests/crash/faulty_store.py`). It
@@ -260,7 +275,7 @@ SSTable PUT. The scan removes the choice: it crashes before every storage operat
 of each workload, so an ordering mistake cannot hide at a point nobody picked. Zero
 violations says the order of operations in flush, compaction, GC, restore and WAL
 retire keeps the rules for these workloads and these two fault types. It says
-nothing about workloads outside the 11 scripts and the generated mixes, about more
+nothing about workloads outside the 12 scripts and the generated mixes, about more
 than one branch, about damaged bytes, or about a real store.
 
 The first version of this finding (378 crashes, 7 workloads, 4 rules) reported 0
@@ -1066,6 +1081,100 @@ switch between tiered, leveled and split), and the crash scan (Finding 9). The f
 than 11.6 MB, MinIO. The experiment turns the limit per level off to keep all files on one
 level; with the default limit a small change can stay on level 1 at first and costs differently.
 
+### Finding 24 — a transaction keeps the sum right, and writers on separate keys still reject each other
+
+A transaction is a group of reads and writes that takes effect as a whole or not at all.
+`engine.transaction()` (2026-12-30, [ADR-0006](decisions/0006-transactions.md)) reads one
+version of the branch, keeps its writes in memory, and commits them with one pointer swap,
+only if nobody committed to the branch since it started. Otherwise it raises
+`VersionConflict` and the caller runs the whole block again.
+
+**What it prevents** (E8, first part). 10 accounts with 100 each. One or two writers make 200
+transfers between them, one step at a time: read, read, put, put, commit. The right sum is
+always 1,000. After every step one reader adds up all accounts with one scan. A second reader
+gets one account per step and adds them up at the end of a round.
+
+| Writers | How a transfer is written | Wrong sums, one scan | Wrong sums, 10 gets | Final sum | Rejected |
+|---|---|---|---|---|---|
+| 1 | puts, small MemTable (64 bytes) | 129 of 801 | 33 of 80 | 1,000 | 0 |
+| 1 | puts, one flush per transfer | 0 of 1,001 | 61 of 100 | 1,000 | 0 |
+| 1 | transaction | 0 of 1,001 | 0 of 100 | 1,000 | 0 |
+| 2 | puts, small MemTable (64 bytes) | 749 of 802 | 75 of 80 | 1,340 | 0 |
+| 2 | puts, one flush per transfer | 993 of 1,002 | 99 of 100 | 1,266 | 0 |
+| 2 | transaction | 0 of 1,502 | 0 of 150 | 1,000 | 100 |
+
+In the transaction rows the reader with 10 gets is a transaction without writes. Such a
+transaction commits nothing and was never rejected.
+
+**What it costs** (E8, second part). Each writer has two accounts of its own, so nobody can
+disturb anybody. 200 committed transfers in total; which writer does its next step is random
+with a fixed seed. Requests include those of rejected attempts.
+
+| Writers | Flush without a check: requests per transfer | Transaction: requests per transfer | Rejected commits | Orphan SSTables |
+|---|---|---|---|---|
+| 1 | 9.03 | 8.03 | 0 | 0 |
+| 2 | 9.89 | 11.84 | 123 | 123 |
+| 4 | 10.44 | 19.09 | 352 | 352 |
+| 8 | 10.84 | 31.90 | 755 | 755 |
+| 1, and an engine that compacts | not run | 9.78 | 50 | 50 |
+
+**Interpretation:**
+
+- **One flush per transfer is enough for one writer and readers that use one scan.** It is not
+  enough for a reader that needs several gets, or for two writers. With two writers updates
+  are lost, and from the first lost update on every sum is wrong, also a sum read correctly.
+- **A single writer pays nothing for the transaction.** It even saves one request per
+  transfer, because both reads use one read of the pointer.
+- **More writers pay a lot, although nobody touches the same account.** The check is per
+  branch. With 8 writers 755 of 955 attempts were rejected, and a committed transfer cost 2.9
+  times the requests of the same transfer without a check. Every rejection left an SSTable
+  that nothing deletes.
+- **There is no queue.** With 8 writers the luckiest committed 37 transfers and the unluckiest
+  17. Nothing guarantees that a given transaction gets through.
+- **A compaction rejects an open transaction although it changes no data.** In the last row an
+  engine looks for a compaction after every step. It ran 65, and 50 of 250 attempts were
+  rejected for no other reason. A GC that deletes something does the same.
+
+**What was tested about isolation, in plain words.** A transaction that commits had read
+exactly the values that were there at the moment of its commit, because nobody committed in
+between. So the committed transactions behave as if they had run one after another, in commit
+order. The common name for this is serializable. It is tested, not proven: 60 random runs (20
+each with tiered, leveled and split compaction) with two engines that transfer, one that adds
+up all accounts in one transaction, and one that writes other keys, compacts and collects
+garbage. 1,326 commits were compared with a model that applies them one by one. 1,541
+attempts were rejected.
+
+This holds only between transactions. A plain `put` and `flush` by another engine does not
+look at the version, so it can still overwrite what a transaction committed.
+
+**A commit without an answer.** If the pointer swap gets no reply, running the transfer again
+could move the money twice. The transaction then raises `CommitOutcomeUnknown`, and the engine
+refuses every `put`, `delete` and new transaction until `flush()` was called. If `flush()`
+returns, the transaction is committed, once. If it raises `VersionConflict`, nothing was
+committed. Every other exception from the block or its commit means that nothing was committed.
+
+**The other cases:**
+
+- Writes in the MemTable are flushed before the transaction starts. While it is open, the
+  engine refuses `put`, `delete`, `flush` and a second transaction with `RuntimeError`.
+- The writes of a transaction never go to the log, so a crash cannot replay half of them. The
+  log is emptied before the commit: a `put` that raised an error can still have reached the
+  log, and replaying it later would hide a committed value.
+- If GC deleted a file that a long transaction still needs, the read raises `NotFound`.
+- A transaction belongs to the branch of its engine. Commits on other branches do not reject
+  it. A restore of the same branch does.
+
+**Evidence** (in-memory store): `tests/test_transactions.py`, the crash scan and the lost-reply
+scan (Finding 9). 17 faults were put into `src/` one at a time, for example no version check,
+reads from the current version, no flush at the start, or a second run accepted while the
+outcome is unknown. Each turned at least one test red, and each test in that file that needs
+no MinIO went red for at least one of them. One fault, cleaning the log after the commit
+instead of before it, was not found at first; the lost-reply scan and one test were made
+stricter and now find it.
+
+**Not shown:** engines that run at the same time in threads or processes, latency, other
+timings than these. One test with two engines and one conflict runs on MinIO.
+
 ## Limitations
 
 What was **not** done, in one place:
@@ -1081,9 +1190,9 @@ What was **not** done, in one place:
   Range scans, the WAL and the storage held until GC are counted in bytes and requests
   on the in-memory model only (Findings 16 and 17), with no latency. Not measured: a
   comparison with the earlier local-disk LSM tree.
-- **Not measured on MinIO or S3:** everything since 2026-12-29 (Findings 14–23, the
+- **Not measured on MinIO or S3:** everything since 2026-12-29 (Findings 14–24, the
   fixes, split output and the extended crash scan) ran on the in-memory model, except one cell of
-  Finding 16 and the unchanged integration tests.
+  Finding 16, one transaction test and the unchanged integration tests.
 - **WAL mode assumes one writer per prefix.** `flush` deletes every WAL object under
   the prefix (`retire_all`, `src/s3lsm/wal.py`), and branches share that prefix. WAL
   with restore on one branch is tested (Findings 9 and 18); WAL with more than one
@@ -1094,6 +1203,15 @@ What was **not** done, in one place:
   gone (Finding 14). `flush(expected_seq=…)` prevents it for one branch at a time. It
   rejects writers on unrelated keys as well, drops the rejected batch, and leaves its
   SSTable as an orphan. There is no check per key.
+- **Transactions are optimistic and per branch** (Finding 24). Any commit to the branch
+  rejects an open transaction, also one on other keys, a compaction or a GC. There is no
+  queue and no waiting between attempts, so a long transaction on a busy branch may never
+  get through. All writes of a transaction stay in memory, without a limit.
+- **Transactions protect only against other transactions** and checked flushes. A plain
+  `put` and `flush` by another engine can overwrite what a transaction committed.
+- **An unknown outcome of a transaction is settled only by the same engine object.** A new
+  engine or a restarted process does not know about it and would accept the transfer again.
+  An interrupt (Ctrl-C) during the pointer swap is not recorded as unknown either.
 - **Checksums cover SSTables only.** Manifests, branch pointers and WAL objects are
   JSON without a checksum. A damaged SSTable is reported (`CorruptSSTable`), not
   repaired or skipped. SSTables in the old format `S3L2` are rejected and have to be
