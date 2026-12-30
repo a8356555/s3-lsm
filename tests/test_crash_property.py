@@ -267,3 +267,27 @@ def test_mutation_one_commit_per_output_is_caught() -> None:
     the keys of the files that are not listed yet."""
     report = scan_with_mutation(LEVELED_WORKLOAD, "one_commit_per_output", **SPLIT)
     assert "I1" in _kinds(report), report.violations
+
+
+# --------------------------------------------------------------------------- #
+# Transactions (Finding 24). The workload is also one of the named ones above.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("scan", [scan_all_crash_points, scan_lost_replies])
+def test_transactions_with_the_log_and_engine_reads(scan) -> None:
+    report = scan(NAMED_WORKLOADS["transactions"], "batched_wal", engine_reads=True)
+    assert report.violations == [], report.violations
+
+
+def test_mutation_one_commit_per_write_of_a_transaction_is_caught() -> None:
+    """TEETH: a crash between the two commits shows a transfer that is half done."""
+    report = scan_with_mutation(NAMED_WORKLOADS["transactions"], "transaction_as_puts")
+    assert "I1" in _kinds(report), report.violations
+
+
+def test_mutation_unknown_transaction_treated_as_failed_is_caught() -> None:
+    """TEETH (lost reply): the second run of the transfer is accepted although the first
+    one is committed."""
+    with pytest.raises(AssertionError, match="could be run again"):
+        scan_with_mutation(
+            NAMED_WORKLOADS["transactions"], "settle_by_forgetting", scan=scan_lost_replies
+        )

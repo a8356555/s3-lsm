@@ -2,7 +2,10 @@
 
 A workload is an ordered list of steps:
     ("put", key, value) | ("del", key) | ("flush",) | ("compact",) | ("gc",)
-    | ("snap",) | ("restore",)
+    | ("snap",) | ("restore",) | ("transfer", src, dst, amount)
+
+``transfer`` is a transaction: read two numbers, move ``amount`` from one to the other.
+Running it twice moves the amount twice, so a repeated commit shows up in the values.
 
 ``snap`` remembers the current manifest; ``restore`` rewinds the branch to it (a no-op
 if nothing was remembered).
@@ -31,7 +34,7 @@ import s3lsm.engine as engine_mod
 from s3lsm import manifest as manifest_mod
 from s3lsm.config import EngineConfig
 from s3lsm.engine import Engine
-from s3lsm.errors import CommitConflict
+from s3lsm.errors import CommitConflict, CommitOutcomeUnknown, VersionConflict
 from s3lsm.record import TOMBSTONE
 from s3lsm.sstable import encode_sstable
 
@@ -119,6 +122,12 @@ class LogicalModel:
                     self.committed[k] = v  # type: ignore[assignment]
                     self.deleted.discard(k)  # a re-put un-deletes
             self.pending.clear()
+        elif kind == "transfer":
+            self.apply(("flush",))  # a transaction first commits what was buffered
+            src, dst = step[1].encode(), step[2].encode()
+            for key, change in ((src, -step[3]), (dst, step[3])):
+                self.committed[key] = b"%d" % (int(self.committed.get(key, b"0")) + change)
+                self.deleted.discard(key)
         # compact / gc: no change to the durable live set
 
     def other_writer_committed(self, values: dict[bytes, bytes]) -> None:
@@ -164,6 +173,12 @@ def _apply_step(engine: Engine, step: Step, ctx: dict | None = None) -> None:
         engine.maybe_compact()
     elif kind == "gc":
         engine.collect_garbage(grace_seconds=0)
+    elif kind == "transfer":
+        _, src, dst, amount = step
+        with engine.transaction() as tx:
+            a, b = int(tx.get(src) or 0), int(tx.get(dst) or 0)
+            tx.put(src, str(a - amount))
+            tx.put(dst, str(b + amount))
     else:  # pragma: no cover - guarded by strategy/named workloads
         raise ValueError(f"unknown step {step!r}")
 
@@ -222,8 +237,11 @@ def _instrument(workload: list[Step], config: EngineConfig) -> tuple[int, list[_
     prev_swaps = 0
     for step in workload:
         _apply_step(engine, step, ctx)
-        logical.apply(step, ctx)
         swaps = _swap_indices(recorder.op_log, config.current_key)
+        if step[0] == "transfer" and logical.pending:  # two commits: the flush comes first
+            logical.apply(("flush",))
+            boundaries.append((swaps[prev_swaps] + 1, *logical.snapshot()))
+        logical.apply(step, ctx)
         if len(swaps) > prev_swaps:  # this step committed (flush / compact / gc)
             commit_op_index = swaps[-1]  # 0-based op index of the CURRENT-swap
             committed, deleted = logical.snapshot()
@@ -243,7 +261,8 @@ def _run_one(workload: list[Step], config: EngineConfig, crash_at: int) -> InMem
     with contextlib.suppress(SimulatedCrash):
         engine = Engine.open(config)  # crash may fire during open (e.g. crash_at=0)
         for step in workload:
-            with contextlib.suppress(SimulatedCrash):
+            # A crash at the swap of a transaction arrives as CommitOutcomeUnknown.
+            with contextlib.suppress(SimulatedCrash, CommitOutcomeUnknown):
                 _apply_step(engine, step, ctx)
                 continue
             break  # crashed mid-step; stop driving the dead engine
@@ -329,6 +348,22 @@ def scan_all_crash_points(
 OTHER_VALUE = b"newer, from the other writer"
 
 
+def _settle_transfer(engine: Engine, step: Step, error: Exception) -> bool:
+    """Is the transfer that raised ``error`` committed? Asked the way a caller would."""
+    if not isinstance(error, CommitOutcomeUnknown):
+        return False
+    try:
+        _apply_step(engine, step)
+        raise AssertionError("a transfer with an unknown outcome could be run again")
+    except CommitOutcomeUnknown:
+        pass
+    try:
+        engine.flush()
+    except VersionConflict:
+        return False
+    return True
+
+
 def _run_lost_reply(
     workload: list[Step], config: EngineConfig, lose_at: int
 ) -> tuple[InMemoryStore, LogicalModel]:
@@ -341,16 +376,24 @@ def _run_lost_reply(
     ``flush`` complete before the reply was lost? It is read from the store's op-log,
     not from the engine. If yes, the batch was committed BEFORE the other writer, so
     the other writer's values are newer and the retry must not commit the batch again.
-    If no, the retry commits it AFTER the other writer and wins (last commit wins)."""
+    If no, the retry commits it AFTER the other writer and wins (last commit wins).
+
+    For a ``transfer`` the other writer also changes both numbers. If the outcome is
+    unknown, the caller first runs the transfer again at once, which must be refused, and
+    then does what the error says."""
     backing = InMemoryStore()
     store = FaultyStore(backing, lose_reply_at=lose_at)
     model = LogicalModel()
     ctx: dict = {}
 
+    accounts = {k.encode() for s in workload if s[0] == "transfer" for k in s[1:3]}
+
     def other_writer(keys: set[bytes]) -> None:
         _QUEUE[:] = [FaultyStore(backing)]
         other = Engine.open(replace(config, durability="none"))
-        values = {k: OTHER_VALUE for k in sorted(keys | {b"other"})}
+        values = {
+            k: b"1000" if k in accounts else OTHER_VALUE for k in sorted(keys | {b"other"})
+        }
         for k, v in values.items():
             other.put(k, v)
         other.flush()
@@ -367,7 +410,23 @@ def _run_lost_reply(
         swaps = len(_swap_indices(store.op_log, config.current_key))
         try:
             _apply_step(engine, step, ctx)
-        except ReplyLost:
+        except (ReplyLost, CommitOutcomeUnknown) as e:
+            if step[0] == "transfer":
+                done = len(_swap_indices(store.op_log, config.current_key)) - swaps
+                flushes = 1 if model.pending else 0  # its first swap, if there is one
+                if flushes and done:
+                    model.apply(("flush",))
+                landed = done > flushes
+                if landed:
+                    model.apply(step, ctx)
+                other_writer(set(model.pending) | accounts)
+                if _settle_transfer(engine, step, e):
+                    assert landed
+                    continue
+                assert not landed, f"committed, but the caller got {e!r}"
+                _apply_step(engine, step, ctx)
+                model.apply(step, ctx)
+                continue
             pending = set(model.pending)
             landed = len(_swap_indices(store.op_log, config.current_key)) > swaps
             if step[0] == "flush" and landed:
@@ -508,7 +567,31 @@ def _one_commit_per_output(self):  # noqa: ANN001
     return stats
 
 
+def _settle_by_forgetting(self) -> None:
+    """M11: a transaction whose outcome is unknown is treated as failed."""
+    self._refuse_in_transaction()
+    self._unconfirmed = None
+
+
+@contextlib.contextmanager
+def _transaction_as_puts(self):
+    """M12: no buffer. Each write of the block is a commit of its own."""
+    self.flush()
+
+    class Direct:
+        get = staticmethod(self.get)
+
+        @staticmethod
+        def put(key, value) -> None:  # noqa: ANN001
+            self.put(key, value)
+            self.flush()
+
+    yield Direct
+
+
 _ATTR_MUTATIONS = {
+    "settle_by_forgetting": (Engine, "_refuse_write"),
+    "transaction_as_puts": (Engine, "transaction"),
     "restore_copies_target_lists": (manifest_mod.Manifest, "with_restored"),
     "restore_keeps_live_files_obsolete": (manifest_mod.Manifest, "with_restored"),
     # M7: never ask whether an unconfirmed swap took effect; just commit again.
@@ -518,6 +601,8 @@ _ATTR_MUTATIONS = {
     "one_commit_per_output": (Engine, "maybe_compact"),
 }
 _ATTR_REPLACEMENTS = {
+    "settle_by_forgetting": _settle_by_forgetting,
+    "transaction_as_puts": _transaction_as_puts,
     "restore_copies_target_lists": _restore_copies_target_lists,
     "restore_keeps_live_files_obsolete": _restore_keeps_live_files_obsolete,
     "retry_commits_again": lambda self, unconfirmed, current: None,
@@ -694,6 +779,17 @@ NAMED_WORKLOADS: dict[str, list[Step]] = {
         ("snap",),
         ("put", "k", _b("new")), ("flush",),
         ("restore",),
+    ],
+    # 11. Transactions, with and without buffered writes before them: a buffered write to
+    #     one of the two accounts, a compaction, a GC and a delete in between.
+    "transactions": [
+        ("put", "a", _b("100")), ("put", "b", _b("100")), ("flush",),
+        ("transfer", "a", "b", 30),
+        ("put", "a", _b("170")), ("put", "x", _b("1")), ("transfer", "b", "a", 5),
+        ("compact",),
+        ("del", "b"), ("transfer", "a", "b", 7),
+        ("gc",),
+        ("transfer", "a", "b", 1),
     ],
 }
 
