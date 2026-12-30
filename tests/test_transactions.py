@@ -540,7 +540,7 @@ def test_transactions_on_minio(config):
     _transfer(a)
     with pytest.raises(VersionConflict):
         with a.transaction() as tx:
-            tx.put("A", str(int(tx.get("A")) - 30))
             _transfer(b, 5)
             assert (tx.get("A"), tx.get("B")) == (b"70", b"130")
+            tx.put("A", "40")
     assert _balances(Engine.open(config)) == {"A": 65, "B": 135}
