@@ -29,7 +29,9 @@ of the commit that wrote the file, for a flush and for a compaction.
 **Why it holds for both strategies.** A flush writes the newest data to level 0 with the
 highest `created_seq`. A compaction moves data from level L to level L+1. The rule stays
 true if the output is older than everything left on level L that shares a key with it,
-and newer than everything left on level L+1 that shares a key with it.
+and newer than everything left on level L+1 that shares a key with it. If the merge also takes
+files from level L+1, none that shares a key with them may be left there. This argument is also
+proven in `spec/Compaction.lean` (FINDINGS, Finding 26).
 
 - **Tiered** takes every file of level L. Only files flushed during the merge can be left
   on level 0, and they are newer. Everything on level L+1 came from level L earlier, so

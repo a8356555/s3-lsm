@@ -42,8 +42,10 @@ S3 conditional writes and measure what that costs.
   without it and rejected commits with 1 to 8 writers (FINDINGS 24).
 - **TLA+ model of the commit steps** (2026-12-30): `spec/Commit.tla`, run with
   `python spec/check.py`; not in CI (FINDINGS 25).
-- **Tests:** 414 collected. 393 run without Docker; 21 need MinIO. 410 of them passed with
-  MinIO running on 2026-12-30; the 4 added after that need no MinIO.
+- **Lean proof of the merge rule** (2026-12-30): `spec/Compaction.lean`; a test checks which
+  files both strategies pick; not in CI (FINDINGS 26).
+- **Tests:** 417 collected. 396 run without Docker; 21 need MinIO. 410 of them passed with
+  MinIO running on 2026-12-30; the 7 added after that need no MinIO.
   CI runs lint and the full suite.
 
 ## Decisions

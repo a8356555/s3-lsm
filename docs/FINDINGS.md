@@ -1228,6 +1228,50 @@ apart. "No rule broken" holds for these limits, not for more writes. A run with 
 at their highest (3 / 2 / 1) was stopped before it finished; no rule had broken until then. The log, garbage
 collection, branches, more than one key and split output are not in the model. CI does not run it.
 
+### Finding 26 — the merge rule holds for any number of files, if the merge takes the right ones
+
+The random runs of Finding 19 compare reads with a dict, for the files that those runs happen to
+produce. [`spec/Compaction.lean`](../spec/Compaction.lean) covers any number of files and keys. Lean
+is a language for proofs: a program checks every step, so nothing depends on which cases were
+tried. Three things are proven, for one key at a time:
+
+1. The loop in `merge_entries` keeps the entry of the newest file, so one output file reads the
+   same as all inputs together.
+2. A merge from level L to L + 1 does not change what a read returns, if two conditions hold. A
+   file left on level L that shares a key with a file taken from there is a later flush. A file
+   left on level L + 1 that shares a key with them is older than the output, and no input with that
+   key came from level L + 1. This is shown for both strategies.
+3. Dropping tombstones does not change the values that a caller sees, if every file that stays
+   is newer.
+
+This is the argument that [phase-2-plan §0](phases/phase-2-plan.md) gave in words. No bug was found.
+One condition had to be added to its summary: no input with the key comes from level L + 1 while
+another file with that key stays there. For each condition on the files that stay, the Lean file
+has a short example in which it does not hold and a read returns a value that was replaced or deleted.
+
+The proof starts from the conditions. It cannot say that the Python code meets them.
+`tests/test_compaction_conditions.py` checks which files are picked, with 2,000 random file lists for
+each strategy. The others come from `Manifest.with_compaction` and `Engine.maybe_compact`: the output
+gets a new `created_seq`, only later flushes may appear during the merge, and tombstones are dropped only if
+the merge takes every file. They were read from the code; `tests/test_level_order.py`,
+`tests/test_concurrent_compaction.py` and `tests/test_split_output.py` run single cases of them.
+
+To see that both can fail (2026-12-30, Lean 4.37.1):
+
+| Change | Result |
+|---|---|
+| model: only `created_seq` counts, not the level | Lean rejects the proof |
+| model: the loop keeps the older entry, or does not compare | Lean rejects the proof |
+| model: the output stays on level L | Lean rejects the proof |
+| Python: leveled looks for overlapping files once, not until none is left | the new test fails |
+| Python: leveled leaves the overlapping files of level L + 1 | the new test fails |
+| Python: tiered takes `fanout` files, not the whole level | the new test fails |
+
+**What it does not say.** It is a model written by hand, not the Python code. A rejected proof only means
+that this proof does not work, not that the changed rule is wrong. For split output the proof assumes that the
+output files together read the same as the inputs. `scan`, the MemTable, the file format and the commit
+(Finding 25) are not in it. Lean only warns about an unfinished proof, so the result to look for is no output at all. CI does not run it.
+
 ## Limitations
 
 What was **not** done, in one place:

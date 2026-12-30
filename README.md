@@ -43,6 +43,10 @@ swapping a small pointer file, on the condition that nobody else changed it firs
   million states and broke no rule. Taking out any of six checks breaks one. The model also
   found a check in the code that no test covered; now one does. It checks the design, not the
   Python code ([Finding 25](docs/FINDINGS.md#finding-25--in-a-small-model-no-order-of-steps-breaks-a-commit-and-the-model-found-a-check-without-a-test)).
+- **Merging files does not change what a read returns, for any number of files.** This is
+  proven in Lean, for a merge that writes one file. The proof needs the merge to take the
+  right files, and a test checks which files the code picks
+  ([Finding 26](docs/FINDINGS.md#finding-26--the-merge-rule-holds-for-any-number-of-files-if-the-merge-takes-the-right-ones)).
 - **Every writer's data commits; for the same key the last commit wins.** One pointer
   swap wins at a time: 8 writers raced, and exactly one won in 30 of 30 rounds. The
   others retry on top of the winner, so all of them commit. Two writers that update
@@ -79,8 +83,9 @@ on a busy shared machine and is only in FINDINGS:
 ```bash
 docker compose up -d                       # MinIO on :9000 (pinned release)
 python -m venv .venv && ./.venv/bin/pip install -e '.[dev]'
-./.venv/bin/pytest -q                       # 414 tests; 21 of them need MinIO
+./.venv/bin/pytest -q                       # 417 tests; 21 of them need MinIO
 python spec/check.py                        # the TLA+ model, 1 to 5 minutes; needs Java or Docker
+(cd spec && lean Compaction.lean)           # the Lean proof, a few seconds; no output = it holds; needs Lean 4.37.1
 ./.venv/bin/python spikes/conditional_write_spike.py   # reproduce Phase 0 numbers
 ./.venv/bin/python benchmarks/engine_bench.py          # engine numbers, 15 minutes or more
 ./.venv/bin/python benchmarks/experiments.py           # Findings 14-17, 20, 21, 23, 24, in memory, 1 to 3 minutes
