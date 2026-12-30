@@ -64,6 +64,11 @@ def _pack_entry(buf: bytearray, key: bytes, value: Lookup) -> None:
         _pack_bytes(buf, value)
 
 
+def entry_size(key: bytes, value: Lookup) -> int:
+    """Bytes that ``_pack_entry`` writes: the key, the value, two lengths and a flag."""
+    return len(key) + (len(value) if isinstance(value, bytes) else 0) + 2 * _U32.size + 1
+
+
 def _read_entry(blob: bytes, off: int) -> tuple[bytes, Lookup, int]:
     key, off = _read_bytes(blob, off)
     flag = blob[off]

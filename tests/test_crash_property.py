@@ -17,10 +17,12 @@ from hypothesis import given, settings
 from tests.crash.workloads import (
     LEVELED_WORKLOAD,
     NAMED_WORKLOADS,
+    SPLIT_TARGET_BYTES,
     deepest_level,
     scan_all_crash_points,
     scan_lost_replies,
     scan_with_mutation,
+    shape,
     workload_strategy,
 )
 
@@ -234,3 +236,34 @@ def test_mutation_order_by_created_seq_only_is_caught() -> None:
         LEVELED_WORKLOAD, "order_by_created_seq_only", strategy="leveled", engine_reads=True
     )
     assert {"I1", "I3", "I7"} <= _kinds(report), report.violations
+
+
+# --------------------------------------------------------------------------- #
+# Leveled compaction that cuts its output into several files (Finding 23).
+# --------------------------------------------------------------------------- #
+SPLIT = {
+    "strategy": "leveled",
+    "engine_reads": True,
+    "target_file_bytes": SPLIT_TARGET_BYTES,
+}
+
+
+def test_split_workload_reaches_level_2_and_writes_several_files_per_merge() -> None:
+    deepest, outputs = shape(LEVELED_WORKLOAD, "leveled", SPLIT_TARGET_BYTES)
+    assert deepest == 2
+    assert sum(n > 1 for n in outputs) >= 3, outputs
+    assert set(shape(LEVELED_WORKLOAD, "leveled")[1]) == {1}  # off: always one file
+
+
+@pytest.mark.parametrize("durability", ["none", "batched_wal"])
+@pytest.mark.parametrize("scan", [scan_all_crash_points, scan_lost_replies])
+def test_split_workload_survives_both_faults_at_every_op(scan, durability: str) -> None:
+    report = scan(LEVELED_WORKLOAD, durability, **SPLIT)
+    assert report.violations == [], report.violations
+
+
+def test_mutation_one_commit_per_output_is_caught() -> None:
+    """TEETH: with one pointer swap per output file, a crash between two of them loses
+    the keys of the files that are not listed yet."""
+    report = scan_with_mutation(LEVELED_WORKLOAD, "one_commit_per_output", **SPLIT)
+    assert "I1" in _kinds(report), report.violations

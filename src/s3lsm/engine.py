@@ -70,7 +70,11 @@ class Engine:
         self._reader_cache = ReaderCache(config.sstable_metadata_cache_bytes)
         self._wal: wal.WalWriter | None = None  # set in open() when durability on
         self._strategy = (
-            LeveledStrategy(config.leveled_l0_max, config.leveled_fanout)
+            LeveledStrategy(
+                config.leveled_l0_max,
+                config.leveled_fanout,
+                split_output=config.compaction_target_file_bytes > 0,
+            )
             if config.compaction_strategy == "leveled"
             else TieredStrategy(config.tiered_fanout)
         )

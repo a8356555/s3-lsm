@@ -30,6 +30,7 @@ LEVELED = EngineConfig(
     leveled_fanout=2,
 )
 TIERED = replace(LEVELED, compaction_strategy="tiered", tiered_fanout=2)
+SPLIT = replace(LEVELED, compaction_target_file_bytes=200)  # about 10 rows of the random runs
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +108,9 @@ def _run_random(seed: int, configs: list[EngineConfig], flushes: int = 150) -> i
 
 
 @pytest.mark.parametrize("seed", range(20))
-@pytest.mark.parametrize("config", [LEVELED, TIERED], ids=["leveled", "tiered"])
+@pytest.mark.parametrize(
+    "config", [LEVELED, TIERED, SPLIT], ids=["leveled", "tiered", "leveled, split output"]
+)
 def test_reads_equal_a_dict_after_many_compactions(config, seed):
     assert _run_random(seed, [config]) >= 2
 
@@ -117,6 +120,11 @@ def test_reads_equal_a_dict_when_the_strategy_changes(seed):
     """The strategy is a config value, so the same bucket can be opened with the other one.
     Tiered leaves overlapping files on level 1 and deeper; leveled has to cope with them."""
     assert _run_random(seed, [TIERED, LEVELED]) >= 2
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_reads_equal_a_dict_when_the_split_is_turned_on_and_off(seed):
+    assert _run_random(seed, [TIERED, SPLIT, LEVELED, SPLIT]) >= 2
 
 
 def test_leveled_takes_a_whole_chain_of_overlapping_files_that_tiered_left():

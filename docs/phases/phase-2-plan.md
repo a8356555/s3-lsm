@@ -40,6 +40,10 @@ and newer than everything left on level L+1 that shares a key with it.
   file that shares a key with it is left on level L. The files of level L+1 that overlap
   it go into the merge. A file left on level L can still overlap those, and it is newer.
   This is the case the old rule got wrong.
+- **Leveled with split output** (`compaction_target_file_bytes`, 2026-12-30) takes several
+  files of level L at once if several are over the limit. They are next to each other in
+  key order, so the argument is the same. The output files of one merge share no key and
+  get the same `created_seq`.
 - **After a change of strategy** tiered has left overlapping files on level 1 and deeper.
   Leveled therefore also takes every file that overlaps a picked one, on both levels.
 
@@ -178,6 +182,12 @@ class CompactionStats:
 def execute_compaction(job, store, config, *, drop_tombstones: bool
                        ) -> tuple[list[SSTableMeta], CompactionStats]: ...
 ```
+> Changed 2026-12-30: with `EngineConfig.compaction_target_file_bytes` > 0 (leveled only, off
+> by default) the executor cuts the output into several files. Level L then holds up to
+> `level_fanout ** L` files instead of `level_fanout`, and all files over the limit move down
+> in one job. With the old rule, one merge that wrote 100 files needed 451 compactions and
+> ended on level 10; with this rule it needs 2 and ends on level 2 (fanout 10).
+
 Executor: read every input blob (counter `inputs_read` must equal `len(inputs)`),
 k-way merge by key, the newest input wins per key (§0, changed 2026-12-29); output
 `level = job.output_level`, `created_seq` = the seq of the commit.

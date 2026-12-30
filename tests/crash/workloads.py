@@ -66,7 +66,9 @@ def _patched():
         _QUEUE.clear()
 
 
-def _make_config(durability: str, strategy: str = "tiered") -> EngineConfig:
+def _make_config(
+    durability: str, strategy: str = "tiered", target_file_bytes: int = 0
+) -> EngineConfig:
     return EngineConfig(
         bucket="mem",
         prefix="t",
@@ -75,6 +77,7 @@ def _make_config(durability: str, strategy: str = "tiered") -> EngineConfig:
         tiered_fanout=2,  # small -> `compact` steps actually merge
         leveled_l0_max=1,  # small -> `compact` steps push files to level 2
         leveled_fanout=2,
+        compaction_target_file_bytes=target_file_bytes,
         durability=durability,
         wal_batch_size=1,
     )
@@ -176,18 +179,27 @@ def _swap_indices(op_log: list[tuple[str, str]], current_key: str) -> list[int]:
 
 def deepest_level(workload: list[Step], strategy: str) -> int:
     """The deepest level that a run without a fault puts a file on."""
-    config = _make_config("none", strategy)
+    return shape(workload, strategy)[0]
+
+
+def shape(workload: list[Step], strategy: str, target_file_bytes: int = 0) -> tuple[int, list[int]]:
+    """A run without a fault: the deepest level, and the output files of each compaction."""
+    config = _make_config("none", strategy, target_file_bytes)
     deepest = 0
+    outputs: list[int] = []
     with _patched():
         _QUEUE[:] = [FaultyStore(InMemoryStore())]
         engine = Engine.open(config)
         ctx: dict = {}
         for step in workload:
+            before = engine.last_compaction_stats
             _apply_step(engine, step, ctx)
             manifest = engine.current_manifest()
             levels = [s.level for s in manifest.sstables] if manifest else []
             deepest = max([deepest, *levels])
-    return deepest
+            if engine.last_compaction_stats is not before:
+                outputs.append(sum(s.created_seq == manifest.seq for s in manifest.sstables))
+    return deepest, outputs
 
 
 _Boundary = tuple[int, dict, set]  # (op-count boundary, committed live, committed-deleted)
@@ -290,8 +302,9 @@ def scan_all_crash_points(
     durability: str = "none",
     strategy: str = "tiered",
     engine_reads: bool = False,
+    target_file_bytes: int = 0,
 ) -> ScanReport:
-    config = _make_config(durability, strategy)
+    config = _make_config(durability, strategy, target_file_bytes)
     exact = durability == "none"
     with _patched():
         total_ops, boundaries = _instrument(workload, config)
@@ -372,12 +385,13 @@ def scan_lost_replies(
     durability: str = "none",
     strategy: str = "tiered",
     engine_reads: bool = False,
+    target_file_bytes: int = 0,
 ) -> ScanReport:
     """Lose the reply of every storage op in turn (one per run), let another writer
     commit, retry, finish the workload, then check the invariants on the final store.
     The comparison is exact in both modes: without the WAL against the committed
     state, with it against the committed state plus the logged writes."""
-    config = _make_config(durability, strategy)
+    config = _make_config(durability, strategy, target_file_bytes)
     with_wal = durability != "none"
     with _patched():
         total_ops, _ = _instrument(workload, config)
@@ -477,6 +491,23 @@ def _drop_batch_log_first(self):  # noqa: ANN001
     self._memtable = engine_mod.MemTable()
 
 
+def _one_commit_per_output(self):  # noqa: ANN001
+    """M10: a compaction with several output files commits them one after the other."""
+    manifest = self.current_manifest()
+    job = self._strategy.plan(manifest) if manifest is not None else None
+    if job is None:
+        return None
+    inputs = {m.key for m in job.inputs}
+    drop = inputs == {s.key for s in manifest.sstables}
+    outputs, stats = engine_mod.execute_compaction(
+        job, self._store, self._config, drop_tombstones=drop
+    )
+    self._manifests.commit(lambda base: base.with_compaction(inputs, outputs[:1]))
+    for o in outputs[1:]:
+        self._manifests.commit(lambda base, o=o: base.with_compaction(set(), [o]))
+    return stats
+
+
 _ATTR_MUTATIONS = {
     "restore_copies_target_lists": (manifest_mod.Manifest, "with_restored"),
     "restore_keeps_live_files_obsolete": (manifest_mod.Manifest, "with_restored"),
@@ -484,6 +515,7 @@ _ATTR_MUTATIONS = {
     "retry_commits_again": (manifest_mod.ManifestStore, "_find_landed"),
     "drop_batch_log_first": (Engine, "_drop_batch"),
     "order_by_created_seq_only": (manifest_mod.SSTableMeta, "recency"),
+    "one_commit_per_output": (Engine, "maybe_compact"),
 }
 _ATTR_REPLACEMENTS = {
     "restore_copies_target_lists": _restore_copies_target_lists,
@@ -492,6 +524,7 @@ _ATTR_REPLACEMENTS = {
     "drop_batch_log_first": _drop_batch_log_first,
     # M9: the level does not count (Finding 19).
     "order_by_created_seq_only": property(lambda self: (0, self.created_seq)),
+    "one_commit_per_output": _one_commit_per_output,
 }
 
 
@@ -681,6 +714,10 @@ LEVELED_WORKLOAD: list[Step] = [
     ("put", "x", _b("1")), ("flush",), ("compact",), ("compact",),
     ("gc",),
 ]
+
+# Run the same steps also with this target size: an entry is 10 to 13 bytes, so a merge
+# writes a file for about every two keys.
+SPLIT_TARGET_BYTES = 24
 
 
 # --------------------------------------------------------------------------- #

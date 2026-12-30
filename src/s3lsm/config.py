@@ -39,6 +39,10 @@ class EngineConfig:
     tiered_fanout: int = 4
     leveled_l0_max: int = 4
     leveled_fanout: int = 10
+    # Cut the output of a leveled compaction into files of about this size (bytes of
+    # entries; index and bloom filter come on top). 0 = one file per compaction. Also
+    # changes the size limit of the levels, see LeveledStrategy.
+    compaction_target_file_bytes: int = 0
 
     # -- Phase 2: durability (WAL) --
     durability: str = "none"  # "none" (Phase 1 behaviour) | "batched_wal"
@@ -49,6 +53,17 @@ class EngineConfig:
     # key verbatim (backward compatibility: existing tests + the A3 crash suite
     # address exactly ``<prefix>/CURRENT``); named branches get ``CURRENT-<name>``.
     branch: str = "main"
+
+    def __post_init__(self) -> None:
+        if self.compaction_target_file_bytes < 0:
+            raise ValueError("compaction_target_file_bytes must not be negative")
+        if self.compaction_target_file_bytes and self.compaction_strategy != "leveled":
+            # Tiered merges a level once it holds tiered_fanout files, so the parts of one
+            # output would start the next merge, and so on down the levels.
+            raise ValueError(
+                "compaction_target_file_bytes needs compaction_strategy='leveled', "
+                f"got {self.compaction_strategy!r}"
+            )
 
     def key(self, *parts: str) -> str:
         """Build a fully-qualified object key under this engine's prefix."""
